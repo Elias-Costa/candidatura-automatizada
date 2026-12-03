@@ -1,0 +1,88 @@
+# Candidatura automatizada
+
+Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatíveis com o perfil do candidato e preparar um currículo específico para cada candidatura. O fluxo foi planejado para rodar no computador do mantenedor, que define as preferências e decide como tratar as vagas encaminhadas para análise.
+
+## Estado do projeto
+
+O backend FastAPI já pode ser executado localmente. Na inicialização, ele prepara o esquema do PostgreSQL e expõe `GET /health`, que consulta a versão registrada no banco. O teste de integração cobre a inicialização em um banco vazio e a preservação dessa versão ao reiniciar a aplicação.
+
+A coleta de vagas, a triagem, a geração de currículos, o painel de análise, o agendamento e o envio de candidaturas estão no roteiro de implementação.
+
+## Executar localmente no Windows
+
+Os exemplos usam Python 3.12, PowerShell 7 e PostgreSQL 16. Coloque os utilitários do PostgreSQL no `PATH` e execute os comandos na raiz do projeto. Se já tiver uma instância ativa, use a porta e o usuário dela nos comandos e na URL de conexão.
+
+### Preparar o PostgreSQL
+
+Para iniciar uma instância isolada, use os comandos abaixo. O `initdb` solicitará a senha do usuário `postgres`.
+
+```powershell
+$dados = Join-Path $env:TEMP ('candidatura-pg-' + (New-Guid).ToString('N'))
+initdb -D $dados -U postgres --encoding=UTF8 --locale=C --auth=scram-sha-256 --pwprompt
+pg_ctl -D $dados -l (Join-Path $dados 'postgres.log') -o '-h 127.0.0.1 -p 55432' -w start
+```
+
+### Iniciar a API
+
+Execute `createdb` na primeira configuração. Nas próximas inicializações, a API pode reutilizar o mesmo banco.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+$env:PGPASSWORD = Read-Host 'Senha do PostgreSQL' -MaskInput
+createdb -h 127.0.0.1 -p 55432 -U postgres candidatura
+$env:DATABASE_URL = 'postgresql://postgres@127.0.0.1:55432/candidatura'
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Em outro terminal, consulte a API.
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
+```
+
+```json
+{"status":"ok","schema_version":1}
+```
+
+A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
+
+## Teste de integração
+
+Com o ambiente virtual criado e o PostgreSQL ativo, configure `TEST_DATABASE_URL` para o banco de manutenção `postgres` da instância local de teste. O usuário precisa ter permissão para criar bancos. A suíte cria e remove um banco temporário próprio.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+$env:PGPASSWORD = Read-Host 'Senha do PostgreSQL de teste' -MaskInput
+$env:TEST_DATABASE_URL = 'postgresql://postgres@127.0.0.1:55432/postgres'
+.\.venv\Scripts\python.exe -m pytest
+```
+
+O teste verifica o retorno de `/health` e confirma que a segunda inicialização preserva o registro da primeira, inclusive a data em que o esquema foi aplicado. A suíte atual usa apenas a aplicação e o banco locais.
+
+Ao terminar, encerre o Uvicorn com `Ctrl+C`. Se tiver iniciado a instância isolada, execute `pg_ctl -D $dados -m fast -w stop` no terminal em que definiu `$dados`.
+
+## Fluxo planejado
+
+1. **Coletar vagas abertas** nas fontes habilitadas e registrar a origem de cada oportunidade.
+2. **Selecionar vagas por aderência**, aplicando primeiro as restrições obrigatórias e depois as preferências e evidências do perfil.
+3. **Adaptar e conferir o currículo**, vinculando cada afirmação às experiências ou aos projetos fornecidos pelo mantenedor.
+4. **Enviar e registrar o resultado.** A aplicação verificará cada destino externo antes de preencher dados. Pedidos de CPF, RG ou outro dado bloqueado, inclusive em campos opcionais, e redirecionamentos para destinos externos sem autorização levarão a vaga para **Vagas para analisar**. O histórico distinguirá envios confirmados de tentativas sem confirmação, que impedirão o reenvio automático.
+
+As fontes previstas para avaliação são LinkedIn Jobs, Programathor, GeekHunter, Gupy, Indeed, APinfo, Trampos, TechJobs, Wellfound, Remote OK, We Work Remotely e Revelo. A viabilidade de coleta e envio será verificada por portal.
+
+Os critérios de seleção para o perfil real e o tratamento de perguntas obrigatórias sem resposta ainda dependem de decisão do mantenedor.
+
+## Arquitetura
+
+| Componente | Papel no projeto |
+| --- | --- |
+| Python, FastAPI e Uvicorn | Executam a API local. |
+| PostgreSQL e Psycopg | Inicializam e consultam o esquema atual. O banco também armazenará configurações, vagas, currículos e histórico. |
+| pytest | Verifica a inicialização e o reinício com PostgreSQL local. |
+| LangGraph e Pydantic | Coordenarão as etapas do fluxo e validarão a estrutura dos dados. |
+| Codex CLI | Executará as tarefas de triagem e personalização com login pelo ChatGPT e uso restrito à franquia incluída na assinatura. |
+
+Em 3 de dezembro de 2026, um ensaio isolado com uma vaga e um perfil fictícios confirmou que Python conseguiu acionar o Codex CLI e receber uma resposta estruturada. O teste ocorreu com franquia disponível e saldo extra zerado. A pausa por esgotamento da franquia e a proteção contra consumo de créditos pagos ainda precisam ser validadas.
+
+O escopo detalhado, os critérios de aceite e a ordem das entregas são mantidos localmente em `docs/escopo.md`, `docs/requisitos.md` e `docs/roteiro-de-implementacao.md`.

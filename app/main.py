@@ -1,0 +1,47 @@
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import psycopg
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
+
+from app.database import initialize_database, read_schema_version
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    database_url = os.environ.get("DATABASE_URL")
+    if not database_url:
+        raise RuntimeError("Defina DATABASE_URL para iniciar a aplicação.")
+
+    await run_in_threadpool(initialize_database, database_url)
+    app.state.database_url = database_url
+    yield
+
+
+def health(request: Request) -> dict[str, str | int]:
+    try:
+        version = read_schema_version(request.app.state.database_url)
+    except psycopg.Error as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Não foi possível consultar o esquema no PostgreSQL.",
+        ) from error
+
+    if version is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="O esquema do banco ainda não foi inicializado.",
+        )
+
+    return {"status": "ok", "schema_version": version}
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="Candidatura automatizada", lifespan=lifespan)
+    app.add_api_route("/health", health, methods=["GET"])
+    return app
+
+
+app = create_app()
