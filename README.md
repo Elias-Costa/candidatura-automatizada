@@ -62,6 +62,14 @@ O teste verifica o retorno de `/health` e confirma que a segunda inicialização
 
 Ao terminar, encerre o Uvicorn com `Ctrl+C`. Se tiver iniciado a instância isolada, execute `pg_ctl -D $dados -m fast -w stop` no terminal em que definiu `$dados`.
 
+## Checagem de Python no Codex
+
+No Windows, abra o Codex CLI a partir do repositório com `git` e Python 3.12 ou mais recente disponíveis no `PATH`. Se usar o ambiente virtual, ative-o antes com `.\.venv\Scripts\Activate.ps1` na raiz. Execute `/hooks`, inspecione a configuração em `.codex/hooks.json` e confirme a confiança no hook do projeto.
+
+Após `apply_patch`, o `PostToolUse` localiza `scripts/check_python_patch.py` na raiz do Git e o executa com Python. O script lê os cabeçalhos do patch e compila em memória os arquivos `.py` afetados que ainda existem. A checagem roda uma vez por patch com Python e devolve ao Codex os erros encontrados. Edições apenas de Markdown não compilam arquivos. A checagem usa somente a biblioteca padrão, sem carregar a aplicação ou gerar arquivos `.pyc`.
+
+Para conferir o hook em uma cópia de teste, peça ao Codex para criar `exemplo.py` com `def exemplo(` via `apply_patch`. O retorno deve mostrar `SyntaxError`. Corrija para `def exemplo():` com `pass` no corpo e confira a mensagem de sucesso. Depois edite apenas um `.md` e confira a ausência de mensagem da checagem.
+
 ## Fluxo planejado
 
 1. **Coletar vagas abertas** nas fontes habilitadas e registrar a origem de cada oportunidade.
