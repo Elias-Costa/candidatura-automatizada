@@ -188,6 +188,33 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (12)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 13"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                ALTER TABLE candidatura.resume_versions
+                    ADD CONSTRAINT resume_versions_job_version_key UNIQUE (source, external_id, version_id);
+                ALTER TABLE candidatura.jobs
+                    ADD COLUMN application_attempt_id uuid UNIQUE,
+                    ADD COLUMN application_resume_version_id uuid,
+                    ADD COLUMN application_started_at timestamptz,
+                    ADD COLUMN application_confirmed_at timestamptz,
+                    ADD COLUMN application_receipt text,
+                    ADD CONSTRAINT jobs_application_resume_version_fkey
+                        FOREIGN KEY (source, external_id, application_resume_version_id)
+                        REFERENCES candidatura.resume_versions (source, external_id, version_id),
+                    ADD CONSTRAINT jobs_application_attempt CHECK (
+                        (application_attempt_id IS NULL) = (application_resume_version_id IS NULL)
+                        AND (application_attempt_id IS NULL) = (application_started_at IS NULL)
+                        AND (application_confirmed_at IS NULL) = (application_receipt IS NULL)
+                        AND (application_confirmed_at IS NULL OR application_attempt_id IS NOT NULL)
+                    )
+                """
+            )
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (13)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

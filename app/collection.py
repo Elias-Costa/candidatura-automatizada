@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from app.application_navigation import (
     ApplicationPageReader,
     ApplicationRedirectReader,
+    ApplicationSubmitter,
     check_application_destination,
 )
 from app.profile_screening import ProfileScreening, assess_profile
@@ -47,6 +48,7 @@ class CollectionContext(TypedDict):
     source_readers: Mapping[JobSource, SourceReader]
     profile_screening: ProfileScreening | None
     application_page_reader: ApplicationPageReader | ApplicationRedirectReader | None
+    application_submitter: ApplicationSubmitter | None
 
 
 class CollectionState(TypedDict, total=False):
@@ -130,6 +132,7 @@ def _triage_and_store(
                       AND triage_status IN ('pending', 'ready_for_screening', 'discarded')
                       AND jobs.application_review_reason IS NULL
                       AND jobs.application_closed_at IS NULL
+                      AND jobs.application_attempt_id IS NULL
                       AND NOT EXISTS (
                           SELECT 1 FROM candidatura.profile_assessments AS assessment
                           WHERE assessment.source = jobs.source AND assessment.external_id = jobs.external_id
@@ -173,6 +176,7 @@ def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]
                   AND triage_status = 'ready_for_screening'
                   AND application_review_reason IS NULL
                   AND application_closed_at IS NULL
+                  AND application_attempt_id IS NULL
                 FOR UPDATE
                 ON CONFLICT (source, external_id) DO UPDATE
                 SET decision = EXCLUDED.decision, reason = EXCLUDED.reason, evidence = EXCLUDED.evidence
@@ -200,7 +204,8 @@ def _check_applications(
     if read_page is not None:
         for job in state["selected_jobs"]:
             check_application_destination(
-                runtime.context["database_url"], job.source, job.external_id, read_page
+                runtime.context["database_url"], job.source, job.external_id, read_page,
+                submit_application=runtime.context["application_submitter"],
             )
     return {}
 
@@ -227,6 +232,7 @@ def collect_jobs(
     profile_screening: ProfileScreening | None = None,
     application_redirect_reader: ApplicationRedirectReader | None = None,
     application_page_reader: ApplicationPageReader | None = None,
+    application_submitter: ApplicationSubmitter | None = None,
 ) -> CollectionResult:
     state = collection_graph.invoke(
         {},
@@ -238,6 +244,7 @@ def collect_jobs(
                 application_page_reader if application_page_reader is not None
                 else application_redirect_reader
             ),
+            "application_submitter": application_submitter,
         },
     )
     return CollectionResult(

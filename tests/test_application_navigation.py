@@ -1,4 +1,6 @@
 from contextlib import ExitStack
+from email import policy
+from email.parser import BytesParser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
@@ -13,6 +15,7 @@ from app.application_navigation import (
     ApplicationNavigationError,
     read_http_application_page,
     read_http_redirect,
+    submit_simulated_application,
 )
 from app.collection import SourceJob
 from app.main import create_app
@@ -22,7 +25,12 @@ from app.settings import JobSource, Settings, write_settings
 
 
 @pytest.fixture
-def application_portals():
+def application_posts():
+    return {}
+
+
+@pytest.fixture
+def application_portals(application_posts):
     requests = []
     redirects = {}
     pages = {}
@@ -48,7 +56,11 @@ def application_portals():
             self.wfile.write(markup.encode("utf-8"))
 
         def do_POST(self) -> None:
-            requests.append((self.server.server_port, self.command, self.path))
+            route = (self.server.server_port, self.path)
+            requests.append((route[0], self.command, route[1]))
+            if respond := application_posts.get(route):
+                respond(self)
+                return
             self.send_response(204)
             self.end_headers()
 
@@ -430,3 +442,206 @@ def test_http_error_without_closure_signal_still_raises_navigation_error(applica
         read_http_application_page(f"http://127.0.0.1:{portal_port}/formulario")
 
     assert requests == [(portal_port, "GET", "/formulario")]
+
+
+SUBMISSION_FORM = (
+    '<form action="/enviar" method="post" enctype="multipart/form-data">'
+    '<label>Apresentação <textarea name="apresentacao" required></textarea></label>'
+    '<label>Currículo <input type="file" name="curriculo" required></label></form>'
+)
+
+
+@pytest.fixture
+def submission_portal(application_portals, selected_application):
+    (listing_port, portal_port, _), redirects, pages, _, _ = application_portals
+    portal_origin = f"http://127.0.0.1:{portal_port}"
+    listing, screening, _, _ = selected_application
+    redirects[listing_port, "/vaga"] = f"{portal_origin}/formulario"
+    pages[portal_port, "/formulario"] = (
+        '<form><label>Pretensão salarial <input name="salario" required></label></form>'
+        '<a rel="next" href="/revisar">Continuar</a>'
+    )
+    pages[portal_port, "/revisar"] = SUBMISSION_FORM
+    settings = Settings(
+        enabled_sources=[JobSource.LINKEDIN_JOBS], blocked_data=["RG", "CPF"],
+        authorized_destinations=[portal_origin], requirements=[], preferences=[],
+        application_answers=[
+            {"question": "PRETENSÃO SALARIAL", "answer": "R$ 8.000"},
+            {"question": "Apresentação", "answer": "Experiência com APIs."},
+        ],
+    )
+    options = {
+        "source_readers": {JobSource.LINKEDIN_JOBS: lambda: [listing]},
+        "profile_screening": screening,
+        "application_page_reader": read_http_application_page,
+        "application_submitter": submit_simulated_application,
+    }
+    return options, settings
+
+
+def attempt_history(database_url, external_id):
+    with psycopg.connect(database_url) as connection:
+        return connection.execute(
+            """
+            SELECT application_attempt_id, application_resume_version_id, application_started_at,
+                   application_confirmed_at, application_receipt
+            FROM candidatura.jobs WHERE source = %s AND external_id = %s
+            """,
+            (JobSource.LINKEDIN_JOBS, external_id),
+        ).fetchone()
+
+
+def test_sends_only_the_checked_resume_of_the_released_job_and_preserves_the_receipt(
+    empty_database, application_portals, application_posts, selected_application, submission_portal,
+):
+    (listing_port, portal_port, _), redirects, pages, _, requests = application_portals
+    listing, screening, assessment, resume_cli = selected_application
+    options, settings = submission_portal
+    second_evidence = "Documentei a migração do catálogo."
+    second_job = listing.model_copy(update={
+        "external_id": "catalogo-2", "title": "Pessoa desenvolvedora de catálogo",
+        "description": "Experiência com documentação de migrações.",
+        "link": f"http://127.0.0.1:{listing_port}/outra-vaga",
+    })
+    options["profile_screening"] = screening.model_copy(update={"evidence": (*screening.evidence, second_evidence)})
+    options["source_readers"][JobSource.LINKEDIN_JOBS] = lambda: [listing, second_job]
+    resume_cli.side_effect = [
+        *resume_cli.side_effect,
+        ResumeDraft(claims=[{"text": second_evidence, "evidence": second_evidence}]),
+        ResumeReview(reviews=[{"number": 1, "faithful": True}]),
+    ]
+    redirects[listing_port, "/outra-vaga"] = f"http://127.0.0.1:{portal_port}/outro-formulario"
+    pages[portal_port, "/outro-formulario"] = SUBMISSION_FORM.replace(
+        '<label>Currículo', '<label>CPF (opcional) <input name="documento"></label><label>Currículo'
+    )
+    received = []
+
+    def confirm(handler):
+        body = handler.rfile.read(int(handler.headers["Content-Length"]))
+        content_type = handler.headers["Content-Type"].encode("ascii")
+        multipart = BytesParser(policy=policy.default).parsebytes(
+            b"Content-Type: " + content_type + b"\r\n\r\n" + body
+        )
+        received.append((list(multipart.iter_parts()), attempt_history(empty_database, listing.external_id)))
+        handler.send_response(HTTPStatus.CREATED)
+        handler.send_header("X-Application-Receipt", "recebimento-001")
+        handler.end_headers()
+
+    application_posts[portal_port, "/enviar"] = confirm
+    with TestClient(create_app(**options)) as client:
+        assert client.put("/api/configuracoes", json=settings.model_dump(mode="json")).status_code == 204
+        response = client.post("/coletas", follow_redirects=True)
+        assert response.status_code == 200, response.text
+        assert "CPF solicitado no formulário" in response.text
+        versions = [
+            client.get(
+                "/api/curriculos", params={"source": JobSource.LINKEDIN_JOBS, "external_id": job.external_id}
+            ).json()
+            for job in (listing, second_job)
+        ]
+
+    version, other_version = versions
+    assert version["fidelity_checked"] and other_version["fidelity_checked"]
+    assert version["version_id"] != other_version["version_id"]
+    [(parts, pending)] = received
+    submitted_fields = {
+        part.get_param("name", header="Content-Disposition"): part.get_payload(decode=True).decode("utf-8")
+        for part in parts
+    }
+    assert submitted_fields == {
+        "salario": "R$ 8.000", "apresentacao": "Experiência com APIs.",
+        "curriculo": version["claims"][0]["text"] + "\n",
+    }
+    [attachment] = [part for part in parts if part.get_filename() is not None]
+    assert attachment.get_filename() == "curriculo.txt"
+    assert other_version["claims"][0]["text"] not in attachment.get_content()
+    assert pending[0] is not None and str(pending[1]) == version["version_id"]
+    assert pending[2] is not None and pending[3:] == (None, None)
+    confirmed = attempt_history(empty_database, listing.external_id)
+    assert confirmed[:3] == pending[:3]
+    assert confirmed[3] >= confirmed[2] and confirmed[4] == "recebimento-001"
+    assert attempt_history(empty_database, second_job.external_id) == (None,) * 5
+
+    with TestClient(create_app(**options)) as client:
+        repeated = client.post("/api/coletas")
+        assert repeated.status_code == 200, repeated.text
+        assert repeated.json()["new_jobs"] == repeated.json()["eligible_jobs"] == []
+    assert attempt_history(empty_database, listing.external_id) == confirmed
+    assert [visit for visit in requests if visit[1] == "POST"] == [(portal_port, "POST", "/enviar")]
+    assert assessment.call_count == 2 and resume_cli.call_count == 4
+
+
+@pytest.mark.parametrize("drop_response", [False, True], ids=["missing-receipt", "lost-response"])
+def test_portal_receipt_is_required_and_unconfirmed_submission_stays_saved_on_restart(
+    empty_database, application_portals, application_posts, selected_application, submission_portal, drop_response,
+):
+    (_, portal_port, _), _, _, _, requests = application_portals
+    listing, _, _, _ = selected_application
+    options, settings = submission_portal
+    received = []
+
+    def receive(handler):
+        received.append(handler.rfile.read(int(handler.headers["Content-Length"])))
+        if not drop_response:
+            handler.send_response(HTTPStatus.CREATED)
+            handler.end_headers()
+
+    application_posts[portal_port, "/enviar"] = receive
+    with TestClient(create_app(**options)) as client:
+        assert client.put("/api/configuracoes", json=settings.model_dump(mode="json")).status_code == 204
+        response = client.post("/api/coletas")
+        assert response.status_code == 502, response.text
+        assert "O portal não confirmou" in response.json()["detail"]
+
+    pending = attempt_history(empty_database, listing.external_id)
+    assert all(value is not None for value in pending[:3]) and pending[3:] == (None, None)
+    with TestClient(create_app(**options)) as client:
+        repeated = client.post("/api/coletas")
+        assert repeated.status_code == 200, repeated.text
+        assert repeated.json()["eligible_jobs"] == []
+    assert attempt_history(empty_database, listing.external_id) == pending
+    assert len(received) == 1 and received[0]
+    assert [visit for visit in requests if visit[1] == "POST"] == [(portal_port, "POST", "/enviar")]
+
+
+def test_checks_form_action_authorization_before_registering_an_attempt(
+    empty_database, application_portals, selected_application, submission_portal,
+):
+    (_, portal_port, refused_port), _, pages, _, requests = application_portals
+    listing, _, _, _ = selected_application
+    options, settings = submission_portal
+    refused_origin = f"http://127.0.0.1:{refused_port}"
+    pages[portal_port, "/revisar"] = SUBMISSION_FORM.replace("/enviar", f"{refused_origin}/enviar")
+
+    with TestClient(create_app(**options)) as client:
+        assert client.put("/api/configuracoes", json=settings.model_dump(mode="json")).status_code == 204
+        response = client.post("/coletas", follow_redirects=True)
+        assert response.status_code == 200, response.text
+        assert f"Destino de candidatura não autorizado: {refused_origin}" in response.text
+
+    assert all(port != refused_port and method == "GET" for port, method, _ in requests)
+    assert attempt_history(empty_database, listing.external_id) == (None,) * 5
+
+
+def test_applies_latest_blocked_data_to_previous_form_screens_before_sending(
+    empty_database, application_portals, selected_application, submission_portal,
+):
+    (_, portal_port, _), _, _, _, requests = application_portals
+    listing, _, _, _ = selected_application
+    options, settings = submission_portal
+
+    def read_page(url):
+        if url == f"http://127.0.0.1:{portal_port}/revisar":
+            write_settings(empty_database, settings.model_copy(update={"blocked_data": ["Pretensão salarial"]}))
+        return read_http_application_page(url)
+
+    options["application_page_reader"] = read_page
+    with TestClient(create_app(**options)) as client:
+        assert client.put("/api/configuracoes", json=settings.model_dump(mode="json")).status_code == 204
+        response = client.post("/coletas", follow_redirects=True)
+        assert response.status_code == 200, response.text
+        assert "Dados bloqueados solicitados no formulário: Pretensão salarial" in response.text
+
+    assert (portal_port, "GET", "/revisar") in requests
+    assert all(method == "GET" for _, method, _ in requests)
+    assert attempt_history(empty_database, listing.external_id) == (None,) * 5

@@ -7,14 +7,26 @@ from unicodedata import normalize
 @dataclass(frozen=True)
 class _FormField:
     field_id: str | None
+    name: str | None
     names: tuple[str, ...]
     requires_answer: bool
+
+
+@dataclass(frozen=True)
+class FormMarkup:
+    field_labels: tuple[str, ...]
+    required_fields: tuple[tuple[str | None, str | None], ...]
+    next_url: str | None
+    submit_action: str | None
 
 
 class _ApplicationFormParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.next_url: str | None = None
+        self._form_count = 0
+        self._submit_action: str | None = None
+        self._uploads: list[str | None] = []
         self._in_form = False
         self._fields: list[_FormField] = []
         self._labels_by_id: dict[str, list[str]] = {}
@@ -26,6 +38,12 @@ class _ApplicationFormParser(HTMLParser):
         attributes = dict(attrs)
         if tag == "form":
             self._in_form = True
+            self._form_count += 1
+            if (
+                (attributes.get("method") or "").lower() == "post"
+                and (attributes.get("enctype") or "").lower() == "multipart/form-data"
+            ):
+                self._submit_action = attributes.get("action")
         elif tag == "label":
             self._label = (attributes.get("for"), len(self._fields), [])
         elif tag == "a" and self.next_url is None:
@@ -36,6 +54,9 @@ class _ApplicationFormParser(HTMLParser):
             input_type = (attributes.get("type") or "").lower()
             if "hidden" in attributes or input_type in {"hidden", "submit", "button", "reset", "image"}:
                 return
+            name = attributes.get("name")
+            if input_type == "file" and "disabled" not in attributes:
+                self._uploads.append(name)
             names = tuple(
                 value for key in ("aria-label", "placeholder", "name", "id")
                 if (value := attributes.get(key))
@@ -46,7 +67,7 @@ class _ApplicationFormParser(HTMLParser):
                 and "readonly" not in attributes
                 and ("required" in attributes or (attributes.get("aria-required") or "").lower() == "true")
             )
-            self._fields.append(_FormField(attributes.get("id"), names, requires_answer))
+            self._fields.append(_FormField(attributes.get("id"), name, names, requires_answer))
 
     def handle_data(self, data: str) -> None:
         if self._label is not None and not self._inside_field_content:
@@ -67,9 +88,9 @@ class _ApplicationFormParser(HTMLParser):
                 self._wrapped_labels[field_index] = label
             self._label = None
 
-    def form_fields(self) -> tuple[tuple[str, ...], tuple[str | None, ...]]:
+    def inspect(self) -> FormMarkup:
         field_labels = []
-        required_questions = []
+        required_fields = []
         for index, field in enumerate(self._fields):
             labels = []
             if field.field_id is not None:
@@ -82,17 +103,19 @@ class _ApplicationFormParser(HTMLParser):
                 question = next(
                     (label for text in (*labels, *field.names) if (label := text.strip())), None
                 )
-                required_questions.append(question)
-        return tuple(field_labels), tuple(required_questions)
+                required_fields.append((field.name, question))
+        submit_action = None
+        if self._form_count == 1 and self._uploads == ["curriculo"]:
+            submit_action = self._submit_action
+        return FormMarkup(tuple(field_labels), tuple(required_fields), self.next_url, submit_action)
 
 
-def read_form_markup(html: str) -> tuple[tuple[str, ...], tuple[str | None, ...], str | None]:
+def read_form_markup(html: str) -> FormMarkup:
     """Extrai os campos, as perguntas obrigatórias e a navegação do portal simulado."""
     parser = _ApplicationFormParser()
     parser.feed(html)
     parser.close()
-    field_labels, required_questions = parser.form_fields()
-    return field_labels, required_questions, parser.next_url
+    return parser.inspect()
 
 
 def question_key(question: str) -> str:

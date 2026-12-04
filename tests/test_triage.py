@@ -94,16 +94,19 @@ def test_collection_triages_existing_job_after_schema_upgrade(
     [listing] = read_simulated_programathor()
     readers = {JobSource.PROGRAMATHOR: read_simulated_programathor}
     with psycopg.connect(empty_database) as connection:
-        connection.execute("DROP TABLE candidatura.resume_versions")
-        connection.execute("DROP TABLE candidatura.profile_assessments")
         connection.execute(
             """
             ALTER TABLE candidatura.jobs
             DROP COLUMN triage_status, DROP COLUMN triage_reason, DROP COLUMN work_mode,
             DROP COLUMN resume_usage_paused_at, DROP COLUMN application_review_reason,
-            DROP COLUMN application_closed_at, DROP COLUMN application_closed_reason
+            DROP COLUMN application_closed_at, DROP COLUMN application_closed_reason,
+            DROP COLUMN application_attempt_id, DROP COLUMN application_resume_version_id,
+            DROP COLUMN application_started_at, DROP COLUMN application_confirmed_at,
+            DROP COLUMN application_receipt
             """
         )
+        connection.execute("DROP TABLE candidatura.resume_versions")
+        connection.execute("DROP TABLE candidatura.profile_assessments")
         connection.execute("ALTER TABLE candidatura.settings DROP COLUMN application_answers")
         connection.execute("DELETE FROM candidatura.schema_migrations WHERE version > 3")
         connection.execute("UPDATE candidatura.settings SET enabled_sources = ARRAY['Programathor']")
@@ -117,7 +120,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         ).fetchone()
 
     with TestClient(create_app(source_readers=readers)) as client:
-        assert client.get("/health").json()["schema_version"] == 12
+        assert client.get("/health").json()["schema_version"] == 13
         response = client.post("/api/coletas")
         assert response.status_code == 200
         assert response.json()["new_jobs"] == []
@@ -126,6 +129,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         saved_jobs = connection.execute("SELECT * FROM candidatura.jobs").fetchall()
     assert saved_jobs == [
         (*original_job, "awaiting_review", "Dados bloqueados solicitados no anúncio: RG",
+         None, None, None, None, None,
          None, None, None, None, None)
     ]
 

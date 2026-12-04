@@ -6,7 +6,7 @@ Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatí
 
 O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL e oferece um painel para editar as configurações, iniciar uma busca manual e consultar as vagas aguardando análise. A fonte simulada permite demonstrar a coleta e a triagem de dados bloqueados. A rota `GET /health` consulta a versão registrada no banco.
 
-A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo gera um currículo e confere suas afirmações antes de gravar a versão. Após a conferência, o fluxo pode verificar os destinos da candidatura e os pedidos de dados bloqueados no formulário simulado. A integração com fontes reais, o agendamento e o envio de candidaturas estão no roteiro de implementação.
+A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo gera um currículo e confere suas afirmações antes de gravar a versão. No portal simulado, a aplicação pode enviar o formulário com o currículo conferido e registrar o comprovante. O agendamento e as integrações com portais reais estão no roteiro de implementação.
 
 ## Executar localmente no Windows
 
@@ -42,7 +42,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":12}
+{"status":"ok","schema_version":13}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -112,7 +112,13 @@ O leitor de páginas reconhece o encerramento explícito do portal simulado quan
 
 Em **Respostas a perguntas obrigatórias**, cadastre pares de pergunta e resposta, inclusive para pretensão salarial. Copie o texto do formulário. Na comparação, a aplicação ignora diferenças de maiúsculas e de espaços. Se o portal simulado exibir uma pergunta obrigatória sem resposta cadastrada, a candidatura para naquela tela e **Vagas para analisar** mostra a pergunta. A varredura segue com as outras vagas. Depois de reiniciar ou reencontrar a vaga, a pendência continua no histórico. Com uma resposta cadastrada, a inspeção pode avançar para a próxima tela autorizada.
 
-Execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py` com o banco de teste para reproduzir as verificações de navegação, as pendências e o encerramento em portais locais.
+### Enviar ao portal simulado e conferir o resultado
+
+Em um ambiente simulado, configure `create_app` com `application_page_reader=read_http_application_page` e `application_submitter=submit_simulated_application`, ambos de `app.application_navigation`. O portal apresenta telas de leitura ligadas por `rel="next"` e termina com um formulário `POST` de tipo `multipart/form-data`, com um `action` explícito e um campo de arquivo `curriculo`. O POST reúne as respostas obrigatórias cadastradas para essas telas, identificadas pelo `name` de cada campo, e anexa `curriculo.txt` com o texto das afirmações da versão conferida. O portal simulado confirma o recebimento com HTTP 201 e um valor no cabeçalho `X-Application-Receipt`.
+
+Em `candidatura.jobs`, o registro vincula `application_attempt_id`, `application_resume_version_id` e `application_started_at` antes do POST. Um comprovante recebido preenche `application_receipt` e `application_confirmed_at`. Quando há uma tentativa e esses dois campos estão vazios, a candidatura está sem confirmação. Reencontrar a vaga na mesma fonte preserva a tentativa e o resultado observado. A versão usada pode ser consultada em `candidatura.resume_versions` pelo identificador registrado na tentativa.
+
+Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py` para reproduzir a navegação, as pendências e o encerramento, além de conferir o anexo, o comprovante, a perda da resposta e o total de tentativas após reiniciar a aplicação.
 
 ## Teste de integração
 

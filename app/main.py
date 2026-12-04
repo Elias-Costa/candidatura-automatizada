@@ -11,6 +11,7 @@ from app.application_navigation import (
     ApplicationNavigationError,
     ApplicationPageReader,
     ApplicationRedirectReader,
+    ApplicationSubmitter,
 )
 from app.codex_cli import CodexCliError, CodexUsageLimitError
 from app.collection import CollectionResult, SourceReader, collect_jobs
@@ -58,6 +59,7 @@ def run_collection(request: Request) -> CollectionResult:
             profile_screening=request.app.state.profile_screening,
             application_redirect_reader=request.app.state.application_redirect_reader,
             application_page_reader=request.app.state.application_page_reader,
+            application_submitter=request.app.state.application_submitter,
         )
     except CodexUsageLimitError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
@@ -83,12 +85,14 @@ def create_app(
     profile_screening: ProfileScreening | None = None,
     application_redirect_reader: ApplicationRedirectReader | None = None,
     application_page_reader: ApplicationPageReader | None = None,
+    application_submitter: ApplicationSubmitter | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Candidatura automatizada", lifespan=lifespan)
     app.state.source_readers = dict(source_readers or {})
     app.state.profile_screening = profile_screening
     app.state.application_redirect_reader = application_redirect_reader
     app.state.application_page_reader = application_page_reader
+    app.state.application_submitter = application_submitter
     app.add_api_route("/health", health, methods=["GET"])
     app.add_api_route("/api/coletas", run_collection, methods=["POST"])
     app.add_api_route("/api/curriculos", get_resume_version, methods=["GET"])
