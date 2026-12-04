@@ -215,6 +215,29 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (13)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 14"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                CREATE TABLE candidatura.daily_collections (
+                    local_date date PRIMARY KEY,
+                    started_at timestamptz NOT NULL,
+                    status text NOT NULL DEFAULT 'started',
+                    queried_sources text[],
+                    new_job_count integer,
+                    CHECK (
+                        (status = 'completed' AND queried_sources IS NOT NULL
+                            AND new_job_count IS NOT NULL AND new_job_count >= 0)
+                        OR (status IN ('started', 'paused', 'failed')
+                            AND queried_sources IS NULL AND new_job_count IS NULL)
+                    )
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (14)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

@@ -108,6 +108,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         connection.execute("DROP TABLE candidatura.resume_versions")
         connection.execute("DROP TABLE candidatura.profile_assessments")
         connection.execute("ALTER TABLE candidatura.settings DROP COLUMN application_answers")
+        connection.execute("DROP TABLE candidatura.daily_collections")
         connection.execute("DELETE FROM candidatura.schema_migrations WHERE version > 3")
         connection.execute("UPDATE candidatura.settings SET enabled_sources = ARRAY['Programathor']")
         original_job = connection.execute(
@@ -120,7 +121,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         ).fetchone()
 
     with TestClient(create_app(source_readers=readers)) as client:
-        assert client.get("/health").json()["schema_version"] == 13
+        assert client.get("/health").json()["schema_version"] == 14
         response = client.post("/api/coletas")
         assert response.status_code == 200
         assert response.json()["new_jobs"] == []

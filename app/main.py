@@ -1,6 +1,8 @@
+import asyncio
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from functools import partial
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Request, status
@@ -15,6 +17,7 @@ from app.application_navigation import (
 )
 from app.codex_cli import CodexCliError, CodexUsageLimitError
 from app.collection import CollectionResult, SourceReader, collect_jobs
+from app.collection_schedule import read_daily_time, wait_for_daily_collections
 from app.database import initialize_database, read_schema_version
 from app.job_history import router as job_history
 from app.profile_screening import ProfileScreening
@@ -29,9 +32,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if not database_url:
         raise RuntimeError("Defina DATABASE_URL para iniciar a aplicação.")
 
+    daily_time = read_daily_time()
     await run_in_threadpool(initialize_database, database_url)
     app.state.database_url = database_url
-    yield
+    app.state.daily_collection_time = daily_time
+    if daily_time is None:
+        yield
+        return
+
+    stopped = asyncio.Event()
+    scheduler = asyncio.create_task(
+        wait_for_daily_collections(database_url, daily_time, partial(_collect, app), stopped)
+    )
+    try:
+        yield
+    finally:
+        stopped.set()
+        await scheduler
 
 
 def health(request: Request) -> dict[str, str | int]:
@@ -52,16 +69,20 @@ def health(request: Request) -> dict[str, str | int]:
     return {"status": "ok", "schema_version": version}
 
 
+def _collect(app: FastAPI) -> CollectionResult:
+    return collect_jobs(
+        app.state.database_url,
+        app.state.source_readers,
+        profile_screening=app.state.profile_screening,
+        application_redirect_reader=app.state.application_redirect_reader,
+        application_page_reader=app.state.application_page_reader,
+        application_submitter=app.state.application_submitter,
+    )
+
+
 def run_collection(request: Request) -> CollectionResult:
     try:
-        return collect_jobs(
-            request.app.state.database_url,
-            request.app.state.source_readers,
-            profile_screening=request.app.state.profile_screening,
-            application_redirect_reader=request.app.state.application_redirect_reader,
-            application_page_reader=request.app.state.application_page_reader,
-            application_submitter=request.app.state.application_submitter,
-        )
+        return _collect(request.app)
     except CodexUsageLimitError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
     except (CodexCliError, ApplicationNavigationError) as error:

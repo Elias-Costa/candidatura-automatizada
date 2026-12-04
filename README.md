@@ -6,7 +6,7 @@ Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatí
 
 O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL e oferece um painel para editar as configurações, iniciar uma busca manual e consultar as vagas aguardando análise. A fonte simulada permite demonstrar a coleta e a triagem de dados bloqueados. A rota `GET /health` consulta a versão registrada no banco.
 
-A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo gera um currículo e confere suas afirmações antes de gravar a versão. No portal simulado, a aplicação pode enviar o formulário com o currículo conferido e registrar o comprovante. O agendamento e as integrações com portais reais estão no roteiro de implementação.
+A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo gera um currículo e confere suas afirmações antes de gravar a versão. No portal simulado, a aplicação pode enviar o formulário com o currículo conferido e registrar o comprovante. A busca diária pode ser habilitada na aplicação local. As integrações com portais reais estão no roteiro de implementação.
 
 ## Executar localmente no Windows
 
@@ -42,7 +42,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":13}
+{"status":"ok","schema_version":14}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -125,6 +125,21 @@ Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest 
 Abra **Histórico de vagas** no painel e clique no cargo para consultar a origem, os motivos registrados na triagem e o resultado da candidatura. Quando houver tentativa de envio, a página mostra a versão do currículo vinculada a ela, o identificador da tentativa e o comprovante recebido do portal, se disponível. A página recupera os mesmos dados ao reiniciar a aplicação.
 
 Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py -k panel_reconstructs`. O cenário gera uma candidatura confirmada, uma vaga aguardando análise por pedido de CPF e uma tentativa sem confirmação. O teste percorre os links do painel depois de reiniciar a aplicação e confere o histórico e os envios recebidos pelo portal simulado após uma nova coleta.
+
+### Agendar a varredura diária
+
+Defina `CANDIDATURA_DAILY_COLLECTION_TIME` no formato `HH:MM` antes de iniciar a API. O horário usa o fuso da máquina. Mantenha a API e o PostgreSQL em execução no minuto escolhido. Para demonstrar o disparo com a fonte simulada, use um horário alguns minutos à frente no mesmo terminal em que configurou `DATABASE_URL`.
+
+```powershell
+$env:CANDIDATURA_DAILY_COLLECTION_TIME = (Get-Date).AddMinutes(2).ToString('HH:mm')
+.\.venv\Scripts\python.exe -m uvicorn app.simulated_sources:create_simulated_app --factory --host 127.0.0.1 --port 8000
+```
+
+No [painel local](http://127.0.0.1:8000/), habilite **Programathor** e salve antes do horário escolhido. Após o disparo, recarregue a página. **Varredura agendada** mostra o horário configurado, o último disparo e seu resultado. Em um banco novo, o resultado da simulação é uma vaga nova e uma pendência por pedido de RG em **Vagas para analisar**.
+
+O PostgreSQL registra um disparo agendado por data local, inclusive quando a API reinicia durante o minuto configurado. Cada disparo usa as fontes habilitadas naquele momento e percorre o fluxo da busca manual. Se a API estiver parada nesse minuto, a próxima execução agendada será no horário do dia seguinte. Para desativar o agendamento, remova a variável antes de reiniciar a API com `Remove-Item Env:CANDIDATURA_DAILY_COLLECTION_TIME`.
+
+Com o banco de teste configurado, `.\.venv\Scripts\python.exe -m pytest tests/test_collection_schedule.py` atravessa dois dias com relógio controlado e confere o painel, o reinício, as fontes consultadas e a preservação da pendência sem envios.
 
 ## Teste de integração
 

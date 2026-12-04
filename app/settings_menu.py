@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import time
 from html import escape
 from pathlib import Path
 from string import Template
@@ -7,11 +8,42 @@ from string import Template
 from fastapi import APIRouter, Request, Response, status
 from fastapi.responses import HTMLResponse
 
+from app.collection_schedule import read_last_daily_collection
 from app.review_queue import read_review_jobs
 from app.settings import JobSource, Settings, read_settings, write_settings
 
 router = APIRouter()
 menu_template = Template(Path(__file__).with_name("settings.html").read_text(encoding="utf-8"))
+
+
+def _daily_collection_summary(database_url: str, daily_time: time | None) -> str:
+    schedule = (
+        f"Horário diário às {daily_time:%H:%M} no fuso da máquina."
+        if daily_time is not None else "Agendamento desativado."
+    )
+    last_run = read_last_daily_collection(database_url)
+    if last_run is None:
+        return f"<p>{schedule}</p><p>Nenhuma varredura agendada registrada.</p>"
+
+    started_at = last_run.started_at.astimezone().strftime("%d/%m/%Y às %H:%M")
+    messages = {
+        "started": "Execução sem resultado registrado.",
+        "paused": "Pausada por limite de uso do Codex.",
+        "failed": "Falha durante a varredura. Consulte o registro da aplicação.",
+    }
+    if last_run.status == "completed":
+        count = last_run.new_job_count
+        jobs = "1 vaga nova" if count == 1 else f"{count} vagas novas"
+        sources = ", ".join(last_run.queried_sources or [])
+        source_summary = (
+            f"Fontes consultadas — {escape(sources)}" if sources else "Nenhuma fonte consultada."
+        )
+        result = (
+            f"<p>Varredura concluída com {jobs}.</p><p>{source_summary}</p>"
+        )
+    else:
+        result = f"<p>{messages[last_run.status]}</p>"
+    return f"<p>{schedule}</p><p>Último disparo em {started_at}.</p>{result}"
 
 
 @router.get("/", response_class=HTMLResponse, include_in_schema=False)
@@ -54,6 +86,9 @@ def settings_menu(request: Request) -> HTMLResponse:
             application_answers=escape(json.dumps(
                 [entry.model_dump() for entry in settings.application_answers], ensure_ascii=False
             )),
+            daily_collection=_daily_collection_summary(
+                database_url, request.app.state.daily_collection_time
+            ),
             review_queue=review_queue,
         ),
         headers={"Cache-Control": "no-store"},

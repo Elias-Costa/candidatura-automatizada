@@ -82,7 +82,7 @@
     }
     .review-heading h2 { margin: 0; }
     .review-list { display: grid; gap: 0.75rem; margin: 0; padding: 0; list-style: none; }
-    .review-list li, .empty-state {
+    .review-list li, .empty-state, .daily-collection {
       margin: 0;
       padding: 1.25rem;
       border: 1px solid #d6dce5;
@@ -92,6 +92,9 @@
     }
     .review-list h3 { margin: 0; font-size: 1.125rem; }
     .review-list p { margin: 0.3rem 0 0; color: #4b586d; }
+    .daily-collection { margin-top: 2.5rem; }
+    .daily-collection h2 { margin: 0 0 0.5rem; font-size: 1.25rem; }
+    .daily-collection p { margin: 0.3rem 0 0; }
     @media (max-width: 42rem) {
       .settings, .lists { grid-template-columns: 1fr; }
       .answer-row { grid-template-columns: 1fr; }
@@ -151,6 +154,10 @@
         <p id="save-status" role="status"></p>
       </div>
     </form>
+    <section class="daily-collection" aria-labelledby="daily-collection-title">
+      <h2 id="daily-collection-title">Varredura agendada</h2>
+      $daily_collection
+    </section>
     <section id="vagas-para-analisar" class="review" aria-labelledby="review-title">
       <div class="review-heading">
         <h2 id="review-title">Vagas para analisar</h2>
