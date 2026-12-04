@@ -1,16 +1,17 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from email import policy
 from email.parser import BytesParser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Thread
+from threading import Barrier, Event, Thread
 from unittest.mock import Mock
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from app import profile_screening, resume_generation
+from app import collection, profile_screening, resume_generation
 from app.application_navigation import (
     ApplicationNavigationError,
     read_http_application_page,
@@ -598,9 +599,57 @@ def test_portal_receipt_is_required_and_unconfirmed_submission_stays_saved_on_re
     with TestClient(create_app(**options)) as client:
         repeated = client.post("/api/coletas")
         assert repeated.status_code == 200, repeated.text
-        assert repeated.json()["eligible_jobs"] == []
+        assert repeated.json() == {
+            "queried_sources": [JobSource.LINKEDIN_JOBS], "new_jobs": [], "eligible_jobs": [],
+        }
     assert attempt_history(empty_database, listing.external_id) == pending
     assert len(received) == 1 and received[0]
+    assert [visit for visit in requests if visit[1] == "POST"] == [(portal_port, "POST", "/enviar")]
+
+
+def test_overlapping_collections_send_at_most_once_when_the_portal_disconnects(
+    empty_database, application_portals, application_posts, selected_application, submission_portal, monkeypatch,
+):
+    (_, portal_port, _), _, _, _, requests = application_portals
+    listing, _, _, _ = selected_application
+    options, settings = submission_portal
+    both_ready_to_check = Barrier(2, timeout=10)
+    other_check_finished = Event()
+    check_destination = collection.check_application_destination
+    received = []
+
+    def check_in_parallel(*args, **kwargs):
+        # As duas coletas já selecionaram a vaga antes de qualquer tentativa.
+        both_ready_to_check.wait()
+        check_destination(*args, **kwargs)
+        other_check_finished.set()
+
+    def receive_without_reply(handler):
+        body = handler.rfile.read(int(handler.headers["Content-Length"]))
+        pending = attempt_history(empty_database, listing.external_id)
+        finished_before_disconnect = other_check_finished.wait(timeout=3)
+        received.append((body, pending, finished_before_disconnect))
+
+    monkeypatch.setattr(collection, "check_application_destination", check_in_parallel)
+    application_posts[portal_port, "/enviar"] = receive_without_reply
+
+    with (
+        TestClient(create_app(**options)) as first,
+        TestClient(create_app(**options)) as second,
+        ThreadPoolExecutor(max_workers=2) as workers,
+    ):
+        assert first.put("/api/configuracoes", json=settings.model_dump(mode="json")).status_code == 204
+        futures = [workers.submit(client.post, "/api/coletas") for client in (first, second)]
+        responses = [future.result(timeout=15) for future in futures]
+
+    assert sorted(response.status_code for response in responses) == [200, 502]
+    [failed] = [response for response in responses if response.status_code == 502]
+    assert "O portal não confirmou" in failed.json()["detail"]
+    [(body, pending, finished_before_disconnect)] = received
+    assert body
+    assert finished_before_disconnect
+    assert all(value is not None for value in pending[:3]) and pending[3:] == (None, None)
+    assert attempt_history(empty_database, listing.external_id) == pending
     assert [visit for visit in requests if visit[1] == "POST"] == [(portal_port, "POST", "/enviar")]
 
 

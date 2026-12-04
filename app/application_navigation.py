@@ -264,7 +264,8 @@ def check_application_destination(
                 """,
                 (inspection.closure_reason, source, external_id),
             )
-        elif inspection.review_reason is not None:
+            return
+        if inspection.review_reason is not None:
             connection.execute(
                 """
                 UPDATE candidatura.jobs SET application_review_reason = %s
@@ -272,32 +273,37 @@ def check_application_destination(
                 """,
                 (inspection.review_reason, source, external_id),
             )
-        elif inspection.submission is not None and submit_application is not None:
-            version_id, claims = ready
-            resume = ResumeVersion(
-                version_id=version_id, claims=claims, source=source,
-                external_id=external_id, fidelity_checked=True,
-            )
-            attempt_id = uuid4()
-            connection.execute(
-                """
-                UPDATE candidatura.jobs
-                SET application_attempt_id = %s, application_resume_version_id = %s,
-                    application_started_at = statement_timestamp()
-                WHERE source = %s AND external_id = %s
-                """,
-                (attempt_id, version_id, source, external_id),
-            )
-            # A tentativa precisa sobreviver à perda da resposta ou à interrupção do processo.
-            connection.commit()
-            receipt = (submit_application(inspection.submission, resume) or "").strip()
-            if not receipt:
-                raise ApplicationNavigationError("O portal não confirmou o recebimento da candidatura.")
-            connection.execute(
-                """
-                UPDATE candidatura.jobs
-                SET application_confirmed_at = statement_timestamp(), application_receipt = %s
-                WHERE application_attempt_id = %s
-                """,
-                (receipt, attempt_id),
-            )
+            return
+        if inspection.submission is None or submit_application is None:
+            return
+
+        version_id, claims = ready
+        resume = ResumeVersion(
+            version_id=version_id, claims=claims, source=source,
+            external_id=external_id, fidelity_checked=True,
+        )
+        attempt_id = uuid4()
+        connection.execute(
+            """
+            UPDATE candidatura.jobs
+            SET application_attempt_id = %s, application_resume_version_id = %s,
+                application_started_at = statement_timestamp()
+            WHERE source = %s AND external_id = %s
+            """,
+            (attempt_id, version_id, source, external_id),
+        )
+
+    # O commit sob bloqueio da vaga torna a tentativa visível antes do POST.
+    receipt = (submit_application(inspection.submission, resume) or "").strip()
+    if not receipt:
+        raise ApplicationNavigationError("O portal não confirmou o recebimento da candidatura.")
+
+    with psycopg.connect(database_url, connect_timeout=5) as connection:
+        connection.execute(
+            """
+            UPDATE candidatura.jobs
+            SET application_confirmed_at = statement_timestamp(), application_receipt = %s
+            WHERE application_attempt_id = %s
+            """,
+            (receipt, attempt_id),
+        )
