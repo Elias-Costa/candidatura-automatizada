@@ -16,6 +16,7 @@ from app.application_navigation import (
 from app.codex_cli import CodexCliError, CodexUsageLimitError
 from app.collection import CollectionResult, SourceReader, collect_jobs
 from app.database import initialize_database, read_schema_version
+from app.job_history import router as job_history
 from app.profile_screening import ProfileScreening
 from app.resume_generation import ResumeVersion, read_resume_version
 from app.settings import JobSource
@@ -98,6 +99,7 @@ def create_app(
     app.add_api_route("/api/curriculos", get_resume_version, methods=["GET"])
     app.add_api_route("/coletas", collect_from_panel, methods=["POST"], include_in_schema=False)
     app.include_router(settings_menu)
+    app.include_router(job_history)
     return app
 
 

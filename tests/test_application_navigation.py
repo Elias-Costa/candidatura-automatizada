@@ -1,7 +1,9 @@
+import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from email import policy
 from email.parser import BytesParser
+from html import escape, unescape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Barrier, Event, Thread
@@ -605,6 +607,110 @@ def test_portal_receipt_is_required_and_unconfirmed_submission_stays_saved_on_re
     assert attempt_history(empty_database, listing.external_id) == pending
     assert len(received) == 1 and received[0]
     assert [visit for visit in requests if visit[1] == "POST"] == [(portal_port, "POST", "/enviar")]
+
+
+def test_panel_reconstructs_each_application_after_restart(
+    empty_database, application_portals, application_posts, selected_application, submission_portal,
+):
+    (listing_port, portal_port, _), redirects, pages, _, requests = application_portals
+    listing, screening, assessment, resume_cli = selected_application
+    options, settings = submission_portal
+    under_review = listing.model_copy(update={
+        "external_id": "analise&cpf", "title": "Pessoa desenvolvedora de catálogos & APIs",
+        "link": f"http://127.0.0.1:{listing_port}/vaga-em-analise",
+    })
+    unconfirmed = listing.model_copy(update={
+        "external_id": "envio-sem-confirmacao", "title": "Pessoa desenvolvedora Python",
+        "link": f"http://127.0.0.1:{listing_port}/vaga-sem-confirmacao",
+    })
+    jobs = [listing, under_review, unconfirmed]
+    options["source_readers"][JobSource.LINKEDIN_JOBS] = lambda: jobs
+    claims = ["Desenvolvi APIs em Python.", "Implementei APIs em Python.", "Desenvolvi APIs internas em Python."]
+    resume_cli.side_effect = [
+        response for claim in claims for response in (
+            ResumeDraft(claims=[{"text": claim, "evidence": screening.evidence[0]}]),
+            ResumeReview(reviews=[{"number": 1, "faithful": True}]),
+        )
+    ]
+    portal_origin = f"http://127.0.0.1:{portal_port}"
+    redirects[listing_port, "/vaga-em-analise"] = f"{portal_origin}/revisar-cpf"
+    redirects[listing_port, "/vaga-sem-confirmacao"] = f"{portal_origin}/revisar-sem-confirmacao"
+    pages[portal_port, "/revisar-cpf"] = SUBMISSION_FORM.replace(
+        '<label>Currículo', '<label>CPF (opcional) <input name="documento"></label><label>Currículo'
+    )
+    pages[portal_port, "/revisar-sem-confirmacao"] = SUBMISSION_FORM.replace(
+        'action="/enviar"', 'action="/enviar-sem-confirmacao"'
+    )
+    received = {}
+    receipt = "recebimento<&>017"
+
+    def confirm(handler):
+        received[handler.path] = handler.rfile.read(int(handler.headers["Content-Length"]))
+        handler.send_response(HTTPStatus.CREATED)
+        handler.send_header("X-Application-Receipt", receipt)
+        handler.end_headers()
+
+    def lose_confirmation(handler):
+        received[handler.path] = handler.rfile.read(int(handler.headers["Content-Length"]))
+
+    application_posts[portal_port, "/enviar"] = confirm
+    application_posts[portal_port, "/enviar-sem-confirmacao"] = lose_confirmation
+    with TestClient(create_app(**options)) as client:
+        assert "Nenhuma vaga coletada." in client.get("/historico").text
+        assert client.put("/api/configuracoes", json=settings.model_dump(mode="json")).status_code == 204
+        failed_collection = client.post("/api/coletas")
+        assert failed_collection.status_code == 502
+        assert "O portal não confirmou" in failed_collection.json()["detail"]
+
+    sent_attempt = attempt_history(empty_database, listing.external_id)
+    unconfirmed_attempt = attempt_history(empty_database, unconfirmed.external_id)
+    assert claims[0].encode() in received["/enviar"]
+    assert claims[2].encode() in received["/enviar-sem-confirmacao"]
+
+    with TestClient(create_app(**options)) as client:
+        panel = client.get("/")
+        [history_href] = re.findall(r'<a href="([^"]+)">Histórico de vagas</a>', panel.text)
+        history = client.get(history_href)
+        assert history.status_code == 200
+        links = {
+            unescape(title): unescape(href)
+            for href, title in re.findall(r'<a href="(/historico/vaga\?[^"]+)">([^<]+)</a>', history.text)
+        }
+        assert links.keys() == {job.title for job in jobs}
+        sent, pending, uncertain = [client.get(links[job.title]) for job in jobs]
+        assert [response.status_code for response in (sent, pending, uncertain)] == [200, 200, 200]
+        assert client.get(
+            "/historico/vaga", params={"source": JobSource.LINKEDIN_JOBS, "external_id": "inexistente"},
+        ).status_code == 404
+
+        assert f"<dt>Fonte</dt><dd>{JobSource.LINKEDIN_JOBS}</dd>" in sent.text
+        assert f"<dt>Link do anúncio</dt><dd>{escape(listing.link)}</dd>" in sent.text
+        assert f"<dt>Motivo da seleção</dt><dd>{assessment.return_value.reason}</dd>" in sent.text
+        assert f"<dt>Versão vinculada à tentativa</dt><dd>{sent_attempt[1]}</dd>" in sent.text
+        assert f"<li>{claims[0]}</li>" in sent.text
+        assert f"<dt>Tentativa</dt><dd>{sent_attempt[0]}</dd>" in sent.text
+        assert "<dt>Situação</dt><dd>Enviada</dd>" in sent.text
+        assert f"<dt>Comprovante</dt><dd>{escape(receipt)}</dd>" in sent.text
+
+        assert f"<h1>{escape(under_review.title)}</h1>" in pending.text
+        assert "<dt>Situação</dt><dd>Aguardando análise</dd>" in pending.text
+        assert "<dt>Motivo da análise</dt><dd>CPF solicitado no formulário</dd>" in pending.text
+        assert "<dt>Tentativa</dt>" not in pending.text
+
+        assert "<dt>Situação</dt><dd>Sem confirmação</dd>" in uncertain.text
+        assert f"<dt>Tentativa</dt><dd>{unconfirmed_attempt[0]}</dd>" in uncertain.text
+        assert f"<dt>Versão vinculada à tentativa</dt><dd>{unconfirmed_attempt[1]}</dd>" in uncertain.text
+        assert "<dt>Comprovante</dt>" not in uncertain.text
+
+        repeated = client.post("/api/coletas")
+        assert repeated.status_code == 200
+        assert repeated.json()["new_jobs"] == repeated.json()["eligible_jobs"] == []
+        for job, previous in zip(jobs, (sent, pending, uncertain)):
+            assert client.get(links[job.title]).text == previous.text
+
+    assert [visit for visit in requests if visit[1] == "POST"] == [
+        (portal_port, "POST", "/enviar"), (portal_port, "POST", "/enviar-sem-confirmacao"),
+    ]
 
 
 def test_overlapping_collections_send_at_most_once_when_the_portal_disconnects(

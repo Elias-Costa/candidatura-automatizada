@@ -120,6 +120,12 @@ Em `candidatura.jobs`, o registro vincula `application_attempt_id`, `application
 
 Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py` para reproduzir a navegação, as pendências e o encerramento e conferir o anexo e o comprovante. Os casos de perda da resposta verificam a tentativa salva e um único POST recebido pelo portal simulado em dois cenários. Um reinicia a aplicação e coleta a mesma vaga. O outro sobrepõe duas varreduras da mesma vaga.
 
+### Consultar o histórico de vagas
+
+Abra **Histórico de vagas** no painel e clique no cargo para consultar a origem, os motivos registrados na triagem e o resultado da candidatura. Quando houver tentativa de envio, a página mostra a versão do currículo vinculada a ela, o identificador da tentativa e o comprovante recebido do portal, se disponível. A página recupera os mesmos dados ao reiniciar a aplicação.
+
+Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py -k panel_reconstructs`. O cenário gera uma candidatura confirmada, uma vaga aguardando análise por pedido de CPF e uma tentativa sem confirmação. O teste percorre os links do painel depois de reiniciar a aplicação e confere o histórico e os envios recebidos pelo portal simulado após uma nova coleta.
+
 ## Teste de integração
 
 Com o ambiente virtual criado e o PostgreSQL ativo, configure `TEST_DATABASE_URL` para o banco de manutenção `postgres` da instância local de teste. O usuário precisa ter permissão para criar bancos. A suíte cria e remove um banco temporário próprio.

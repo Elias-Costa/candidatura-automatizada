@@ -1,0 +1,164 @@
+from datetime import datetime
+from html import escape
+from pathlib import Path
+from string import Template
+from urllib.parse import urlencode
+from uuid import UUID
+
+import psycopg
+from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import HTMLResponse
+from psycopg.rows import dict_row
+from pydantic import BaseModel
+
+from app.resume_generation import ResumeClaim
+from app.settings import JobSource
+
+router = APIRouter()
+history_template = Template(Path(__file__).with_name("history.html").read_text(encoding="utf-8"))
+
+
+class JobHistoryEntry(BaseModel):
+    source: JobSource
+    external_id: str
+    title: str
+    company: str
+
+
+class JobHistory(JobHistoryEntry):
+    link: str
+    collected_at: datetime
+    triage_reason: str | None
+    profile_decision: str | None
+    profile_reason: str | None
+    review_reason: str | None
+    application_closed_reason: str | None
+    application_attempt_id: UUID | None
+    application_started_at: datetime | None
+    application_confirmed_at: datetime | None
+    application_receipt: str | None
+    resume_version_id: UUID | None
+    resume_claims: list[ResumeClaim] | None
+
+    @property
+    def result(self) -> str:
+        if self.application_confirmed_at is not None:
+            return "Enviada"
+        if self.application_attempt_id is not None:
+            return "Sem confirmação"
+        if self.application_closed_reason is not None:
+            return "Vaga encerrada"
+        if self.review_reason is not None:
+            return "Aguardando análise"
+        return "Sem tentativa de envio"
+
+
+def read_job_history(database_url: str, source: JobSource, external_id: str) -> JobHistory | None:
+    with psycopg.connect(database_url, connect_timeout=5, row_factory=dict_row) as connection:
+        row = connection.execute(
+            """
+            SELECT jobs.source, jobs.external_id, jobs.title, jobs.company, jobs.link,
+                   jobs.collected_at, jobs.triage_reason,
+                   assessment.decision AS profile_decision, assessment.reason AS profile_reason,
+                   COALESCE(jobs.application_review_reason,
+                       CASE WHEN jobs.triage_status = 'awaiting_review' THEN jobs.triage_reason
+                            WHEN assessment.decision = 'awaiting_review' THEN assessment.reason END
+                   ) AS review_reason,
+                   jobs.application_closed_reason, jobs.application_attempt_id,
+                   jobs.application_started_at, jobs.application_confirmed_at, jobs.application_receipt,
+                   resume.version_id AS resume_version_id, resume.claims AS resume_claims
+            FROM candidatura.jobs AS jobs
+            LEFT JOIN candidatura.profile_assessments AS assessment USING (source, external_id)
+            LEFT JOIN candidatura.resume_versions AS resume
+              ON resume.source = jobs.source AND resume.external_id = jobs.external_id
+             AND (jobs.application_attempt_id IS NULL OR resume.version_id = jobs.application_resume_version_id)
+            WHERE jobs.source = %s AND jobs.external_id = %s
+            """,
+            (source.value, external_id),
+        ).fetchone()
+    return JobHistory.model_validate(row) if row is not None else None
+
+
+def _description_list(*fields: tuple[str, str | None]) -> str:
+    items = "".join(
+        f"<dt>{label}</dt><dd>{escape(value)}</dd>" for label, value in fields if value is not None
+    )
+    return f"<dl>{items}</dl>" if items else ""
+
+
+def _timestamp(value: datetime | None) -> str | None:
+    return value.isoformat(sep=" ", timespec="seconds") if value is not None else None
+
+
+def _render_history(title: str, content: str) -> HTMLResponse:
+    return HTMLResponse(
+        history_template.substitute(title=escape(title), content=content),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/historico", response_class=HTMLResponse, include_in_schema=False)
+def history_index(request: Request) -> HTMLResponse:
+    with psycopg.connect(request.app.state.database_url, connect_timeout=5, row_factory=dict_row) as connection:
+        rows = connection.execute(
+            """
+            SELECT source, external_id, title, company
+            FROM candidatura.jobs
+            ORDER BY collected_at DESC, source, external_id
+            """
+        ).fetchall()
+
+    if not rows:
+        return _render_history("Histórico de vagas", "<p>Nenhuma vaga coletada.</p>")
+
+    entries = []
+    for row in rows:
+        job = JobHistoryEntry.model_validate(row)
+        query = urlencode({"source": job.source.value, "external_id": job.external_id})
+        entries.append(
+            f'<li><a href="/historico/vaga?{escape(query)}">{escape(job.title)}</a>'
+            f'<p>{escape(job.company)} · {escape(job.source.value)}</p></li>'
+        )
+    return _render_history("Histórico de vagas", '<ul class="jobs">' + "".join(entries) + "</ul>")
+
+
+@router.get("/historico/vaga", response_class=HTMLResponse, include_in_schema=False)
+def history_detail(request: Request, source: JobSource, external_id: str) -> HTMLResponse:
+    job = read_job_history(request.app.state.database_url, source, external_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Vaga não encontrada no histórico.")
+
+    origin = _description_list(
+        ("Empresa", job.company),
+        ("Fonte", job.source.value),
+        ("Link do anúncio", job.link),
+        ("Coleta", _timestamp(job.collected_at)),
+    )
+    selection = _description_list(
+        ("Triagem", job.triage_reason if job.triage_reason != job.review_reason else None),
+        ("Motivo da seleção", job.profile_reason if job.profile_decision == "selected" else None),
+        ("Motivo do descarte", job.profile_reason if job.profile_decision == "discarded" else None),
+    )
+    outcome = _description_list(
+        ("Situação", job.result),
+        ("Motivo da análise", job.review_reason),
+        ("Motivo do encerramento", job.application_closed_reason),
+        ("Tentativa", str(job.application_attempt_id) if job.application_attempt_id is not None else None),
+        ("Início do envio", _timestamp(job.application_started_at)),
+        ("Confirmação do portal", _timestamp(job.application_confirmed_at)),
+        ("Comprovante", job.application_receipt),
+    )
+    resume = "<p>Nenhuma versão registrada.</p>"
+    if job.resume_version_id is not None:
+        version_label = "Versão vinculada à tentativa" if job.application_attempt_id else "Versão preparada"
+        claims = "".join(f"<li>{escape(claim.text)}</li>" for claim in job.resume_claims or [])
+        resume = _description_list((version_label, str(job.resume_version_id))) + f"<ul>{claims}</ul>"
+
+    return _render_history(
+        job.title,
+        '<p><a href="/historico">Voltar ao histórico</a></p>'
+        f"<section><h2>Origem</h2>{origin}</section>"
+        + (f"<section><h2>Triagem e seleção</h2>{selection}</section>" if selection else "")
+        + f"<section><h2>Currículo</h2>{resume}</section>"
+        + f"<section><h2>Resultado da candidatura</h2>{outcome}</section>",
+    )
