@@ -10,6 +10,11 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 
+@pytest.fixture(autouse=True)
+def clear_local_profile_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CANDIDATURA_PROFILE_FILE", raising=False)
+
+
 @pytest.fixture
 def empty_database() -> Iterator[str]:
     maintenance_url = os.environ.get("TEST_DATABASE_URL")

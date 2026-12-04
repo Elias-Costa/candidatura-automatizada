@@ -4,6 +4,7 @@ import subprocess
 from html import unescape
 from io import BytesIO
 from pathlib import Path
+from urllib.request import urlopen
 
 import psycopg
 import pytest
@@ -14,7 +15,7 @@ from pypdf import PdfReader
 
 from app import codex_cli, profile_screening
 from app.collection import SourceJob
-from app.main import create_app
+from app.main import app, create_app
 from app.profile_screening import ProfileAssessment, ProfileScreening
 from app.resume_generation import ResumeDraft, ResumeReview
 from app.settings import JobSource
@@ -132,11 +133,14 @@ def fetch_version(client: TestClient, source: JobSource, external_id: str):
     return client.get("/api/curriculos", params={"source": source, "external_id": external_id})
 
 
-def assert_manual_application_download(client: TestClient, source: JobSource, version: dict) -> None:
-    job = JOBS[source]
-    detail = client.get("/historico/vaga", params={"source": source, "external_id": job.external_id})
+def assert_manual_application_download(client: TestClient, job: SourceJob, version: dict) -> str:
+    history = client.get("/historico")
+    assert history.status_code == 200
+    [job_href] = re.findall(rf'<a href="([^"]+)">{re.escape(job.title)}</a>', history.text)
+    detail = client.get(unescape(job_href))
     assert detail.status_code == 200
-    assert f'<a href="{job.link}">Abrir anúncio</a>' in detail.text
+    [listing_href] = re.findall(r'<a href="([^"]+)">Abrir anúncio</a>', detail.text)
+    assert unescape(listing_href) == job.link
     assert "<dt>Situação</dt><dd>Sem tentativa de envio</dd>" in detail.text
     [href] = re.findall(r'<a href="([^"]+)">Baixar currículo conferido \(PDF\)</a>', detail.text)
     download = client.get(unescape(href))
@@ -147,43 +151,56 @@ def assert_manual_application_download(client: TestClient, source: JobSource, ve
     pdf = PdfReader(BytesIO(download.content))
     [page] = pdf.pages
     assert page.extract_text().splitlines() == ["Currículo", CLAIMS[job.title]["text"]]
+    return unescape(listing_href)
 
 
 def test_resumes_stay_linked_to_their_jobs_and_evidence_after_restart(
-    empty_database, monkeypatch, simulated_cli,
+    empty_database, monkeypatch, simulated_cli, simulated_portal, tmp_path,
 ):
     monkeypatch.setenv("DATABASE_URL", empty_database)
+    profile_file = tmp_path / "perfil.json"
+    profile_file.write_text(SCREENING.model_dump_json(), encoding="utf-8")
+    monkeypatch.setenv("CANDIDATURA_PROFILE_FILE", str(profile_file))
+    portal_link, portal_requests = simulated_portal
+    api_job = API_JOB.model_copy(update={"link": portal_link})
+    jobs = {**JOBS, JobSource.PROGRAMATHOR: api_job}
     _, _, draft_calls, review_calls = simulated_cli
     readers = {
-        JobSource.PROGRAMATHOR: lambda: [API_JOB],
+        JobSource.PROGRAMATHOR: lambda: [api_job],
         JobSource.GUPY: lambda: [MIGRATION_JOB],
     }
+    monkeypatch.setattr(app.state, "source_readers", readers)
     versions = {}
 
-    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+    with TestClient(app) as client:
         configure_sources(client, *readers)
-        result = client.post("/api/coletas")
-        assert result.status_code == 200, result.text
-        for job in result.json()["new_jobs"]:
-            source = JobSource(job["source"])
-            response = fetch_version(client, source, job["external_id"])
+        [action] = re.findall(r'<form action="([^"]+)" method="post">', client.get("/").text)
+        assert client.post(action, follow_redirects=False).status_code == 303
+        for source, job in jobs.items():
+            response = fetch_version(client, source, job.external_id)
             assert response.status_code == 200, response.text
             versions[source] = response.json()
             assert versions[source]["source"] == source
-            assert versions[source]["external_id"] == job["external_id"]
-            assert versions[source]["claims"] == [CLAIMS[JOBS[source].title]]
+            assert versions[source]["external_id"] == job.external_id
+            assert versions[source]["claims"] == [CLAIMS[job.title]]
             assert versions[source]["fidelity_checked"] is True
-            assert_manual_application_download(client, source, versions[source])
+            listing_href = assert_manual_application_download(client, job, versions[source])
+            if source == JobSource.PROGRAMATHOR:
+                assert portal_requests == []
+                with urlopen(listing_href, timeout=5) as response:
+                    assert response.status == 200
+                    assert b"Vaga no portal simulado" in response.read()
 
     assert len(versions) == 2
     assert versions[JobSource.PROGRAMATHOR]["version_id"] != versions[JobSource.GUPY]["version_id"]
     assert draft_calls == [API_JOB.title, MIGRATION_JOB.title]
 
-    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+    with TestClient(app) as client:
         assert client.post("/api/coletas").status_code == 200
         for source, version in versions.items():
             assert fetch_version(client, source, version["external_id"]).json() == version
-            assert_manual_application_download(client, source, version)
+            assert_manual_application_download(client, jobs[source], version)
+    assert portal_requests == [("GET", "/vaga?origem=teste&id=1")]
     assert draft_calls == [API_JOB.title, MIGRATION_JOB.title]
     assert review_calls == [
         ((CLAIMS[API_JOB.title]["text"], API_EXCERPT),),

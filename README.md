@@ -6,7 +6,7 @@ Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatí
 
 O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL e oferece um painel para editar as configurações, iniciar uma busca manual e consultar as vagas aguardando análise. A fonte simulada permite demonstrar a coleta e a triagem de dados bloqueados. A rota `GET /health` consulta a versão registrada no banco.
 
-A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo gera um currículo e confere suas afirmações antes de gravar a versão. No portal simulado, a aplicação pode enviar o formulário com o currículo conferido e registrar o comprovante. A aplicação local coleta vagas de Remote OK e We Work Remotely em buscas manuais ou agendadas.
+A aplicação local coleta vagas de Remote OK e We Work Remotely em buscas manuais ou agendadas. Com o perfil configurado, o fluxo gera e confere o currículo das vagas selecionadas. O painel dá acesso ao anúncio e ao PDF para que o mantenedor conclua a candidatura no portal. O envio automático e seu comprovante foram exercitados no portal simulado.
 
 ## Executar localmente no Windows
 
@@ -77,7 +77,25 @@ Para filtrar por modalidade, coloque `Trabalho remoto` em **Condições obrigat�
 
 ### Avaliar a aderência ao perfil
 
-A aplicação ativa a avaliação quando `create_app` recebe `profile_screening=ProfileScreening(selection_condition=..., evidence=(...))`. `selection_condition` recebe a condição aprovada pelo mantenedor e `evidence` recebe os trechos dos currículos ou do portfólio usados na avaliação. As vagas elegíveis chegam ao CLI com essa configuração. A decisão, o motivo e os trechos citados ficam em `candidatura.profile_assessments`, associados à vaga por `source` e `external_id`. Vagas encaminhadas para análise aparecem no painel e preservam a pendência nas próximas buscas.
+Para ativar a avaliação na inicialização padrão, salve um JSON em UTF-8 fora do repositório. A configuração abaixo usa dados fictícios. Preencha `selection_condition` com sua condição de seleção e `evidence` com os trechos de seus currículos ou portfólio que a avaliação deve consultar.
+
+```json
+{
+  "selection_condition": "O perfil documenta experiência com o requisito técnico da vaga.",
+  "evidence": ["Desenvolvi e documentei APIs internas em Python."]
+}
+```
+
+No terminal com `DATABASE_URL` configurada, aponte `CANDIDATURA_PROFILE_FILE` para o arquivo e inicie a API.
+
+```powershell
+$env:CANDIDATURA_PROFILE_FILE = 'C:/caminho/para/perfil.json'
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+A API relê o arquivo a cada inicialização. Com a variável ausente, a busca funciona sem avaliação de perfil nem geração de currículos. Com um arquivo inválido ou inacessível, a inicialização informa o problema. Para usar o CLI oficial, confirme o login pelo ChatGPT, a franquia disponível e o saldo extra zero conforme [Adaptador do Codex CLI](#adaptador-do-codex-cli).
+
+A decisão, o motivo e os trechos citados ficam em `candidatura.profile_assessments`, associados à vaga por `source` e `external_id`. Vagas encaminhadas para análise aparecem no painel e preservam a pendência nas próximas buscas. Testes e integrações Python também podem fornecer `ProfileScreening` diretamente para `create_app`.
 
 Com o banco de teste configurado como descrito abaixo, execute `.\.venv\Scripts\python.exe -m pytest tests/test_profile_screening.py`. Os testes percorrem a aplicação com vagas, perfil e respostas fictícios, incluindo a exclusão do regime híbrido antes do CLI.
 
@@ -124,7 +142,9 @@ Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest 
 
 Abra **Histórico de vagas** no painel e clique no cargo para consultar a origem, os motivos registrados na triagem e o resultado da candidatura. Quando houver tentativa de envio, a página mostra a versão do currículo vinculada a ela, o identificador da tentativa e o comprovante recebido do portal, se disponível. A página recupera os mesmos dados ao reiniciar a aplicação.
 
-Para uma candidatura manual, use **Abrir anúncio** e **Baixar currículo conferido (PDF)** na página da vaga. O PDF reúne as afirmações da versão conferida daquela vaga. Anexe o arquivo e conclua o envio no portal.
+Para se candidatar, configure o perfil, habilite uma fonte integrada e clique em **Buscar vagas**. Em **Histórico de vagas**, abra uma vaga selecionada, use **Baixar currículo conferido (PDF)** e depois **Abrir anúncio**. Revise o PDF, anexe o arquivo e conclua o envio no portal. O resultado desse envio manual fica no portal.
+
+Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_resume_generation.py -k stay_linked` para verificar a preparação e o download de dois currículos, a abertura do anúncio simulado e a preservação dos PDFs após reiniciar. O cenário usa respostas simuladas do CLI e verifica zero envios ao portal.
 
 Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py -k panel_reconstructs`. O cenário gera uma candidatura confirmada, uma vaga aguardando análise por pedido de CPF e uma tentativa sem confirmação. O teste percorre os links do painel depois de reiniciar a aplicação e confere o histórico e os envios recebidos pelo portal simulado após uma nova coleta.
 

@@ -3,7 +3,20 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.database import initialize_database
-from app.main import create_app
+from app.main import app, create_app
+
+
+def test_startup_rejects_an_invalid_local_profile_without_showing_its_contents(tmp_path, monkeypatch):
+    profile_file = tmp_path / "perfil.json"
+    profile_file.write_text('{"selection_condition":"Trecho fictício do perfil"}', encoding="utf-8")
+    monkeypatch.setenv("DATABASE_URL", "invalid-database-url")
+    monkeypatch.setenv("CANDIDATURA_PROFILE_FILE", str(profile_file))
+
+    with pytest.raises(RuntimeError, match="CANDIDATURA_PROFILE_FILE") as error:
+        with TestClient(app):
+            pytest.fail("A aplicação iniciou com um perfil incompleto.")
+
+    assert "Trecho fictício" not in str(error.value)
 
 
 def test_startup_initializes_empty_database_and_preserves_version_on_restart(
