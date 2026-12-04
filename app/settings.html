@@ -37,22 +37,24 @@
       background: #fff;
     }
     legend, label { font-weight: 600; }
-    fieldset label { display: flex; align-items: center; gap: 0.5rem; min-height: 2rem; font-weight: 400; }
+    .settings > fieldset label { display: flex; align-items: center; gap: 0.5rem; min-height: 2rem; font-weight: 400; }
     input[type="checkbox"] { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: #244cbc; }
     .lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
     .lists p { grid-column: 1 / -1; margin: 0; color: #4b586d; }
-    textarea {
+    textarea, .answer-row input {
       display: block;
       width: 100%;
-      min-height: 6rem;
       margin-top: 0.35rem;
       padding: 0.6rem;
       border: 1px solid #8592a7;
       border-radius: 0.35rem;
       color: inherit;
       font: inherit;
-      resize: vertical;
     }
+    textarea { min-height: 6rem; resize: vertical; }
+    .answer-settings { grid-column: 1 / -1; }
+    .answer-row { display: grid; grid-template-columns: 1fr 1fr auto; align-items: start; gap: 0.75rem; margin: 1rem 0; }
+    .answer-row textarea { min-height: 3rem; }
     .actions { display: flex; align-items: center; gap: 1rem; margin-top: 1.25rem; }
     button {
       padding: 0.65rem 1.1rem;
@@ -65,6 +67,8 @@
       cursor: pointer;
     }
     button:disabled { opacity: 0.65; cursor: wait; }
+    .secondary-button { background: #fff; border: 1px solid #8592a7; color: #244cbc; }
+    #add-answer { margin-top: 0.75rem; }
     #save-status { margin: 0; }
     .review { margin-top: 2.5rem; scroll-margin-top: 1.25rem; }
     .review-heading {
@@ -89,6 +93,8 @@
     .review-list p { margin: 0.3rem 0 0; color: #4b586d; }
     @media (max-width: 42rem) {
       .settings, .lists { grid-template-columns: 1fr; }
+      .answer-row { grid-template-columns: 1fr; }
+      .answer-row button { justify-self: start; }
       .actions { flex-wrap: wrap; }
     }
   </style>
@@ -121,6 +127,19 @@
           <label>Preferências de classificação
             <textarea name="preferences">$preferences</textarea>
           </label>
+          <fieldset class="answer-settings">
+            <legend>Respostas a perguntas obrigatórias</legend>
+            <p>Cadastre o texto da pergunta como aparece no formulário, inclusive para pretensão salarial.</p>
+            <div id="application-answers" data-answers="$application_answers"></div>
+            <button id="add-answer" class="secondary-button" type="button">Adicionar resposta</button>
+            <template id="answer-row">
+              <div class="answer-row">
+                <label>Pergunta <input name="application_question" type="text" required></label>
+                <label>Resposta <textarea name="application_answer" rows="2" required></textarea></label>
+                <button class="secondary-button" type="button">Remover resposta</button>
+              </div>
+            </template>
+          </fieldset>
         </div>
       </div>
       <div class="actions">
@@ -140,8 +159,23 @@
   </main>
   <script>
     const form = document.querySelector("#settings-form");
-    const button = form.querySelector("button");
+    const button = form.querySelector('button[type="submit"]');
     const saveStatus = document.querySelector("#save-status");
+    const answers = document.querySelector("#application-answers");
+    const answerTemplate = document.querySelector("#answer-row");
+
+    function appendAnswer({ question = "", answer = "" } = {}) {
+      const row = answerTemplate.content.firstElementChild.cloneNode(true);
+      const questionInput = row.querySelector('input');
+      questionInput.value = question;
+      row.querySelector('textarea').value = answer;
+      row.querySelector('button').addEventListener("click", () => row.remove());
+      answers.append(row);
+      return questionInput;
+    }
+
+    JSON.parse(answers.dataset.answers).forEach(appendAnswer);
+    document.querySelector("#add-answer").addEventListener("click", () => appendAnswer().focus());
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -150,6 +184,11 @@
       for (const name of ["blocked_data", "authorized_destinations", "requirements", "preferences"]) {
         settings[name] = fields.get(name).split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
       }
+      const questions = fields.getAll("application_question");
+      const responses = fields.getAll("application_answer");
+      settings.application_answers = questions.map((question, index) => ({
+        question: question.trim(), answer: responses[index].trim()
+      }));
 
       button.disabled = true;
       saveStatus.textContent = "Salvando…";
@@ -159,6 +198,10 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(settings),
         });
+        if (response.status === 422) {
+          saveStatus.textContent = "Preencha a pergunta e a resposta de cada item e confira se há perguntas repetidas.";
+          return;
+        }
         if (!response.ok) throw new Error();
         saveStatus.textContent = "Configurações salvas.";
       } catch {

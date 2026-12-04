@@ -7,7 +7,7 @@ from urllib.parse import urljoin, urlsplit
 
 import psycopg
 
-from app.application_form import blocked_form_reason, read_form_markup
+from app.application_form import blocked_form_reason, question_key, read_form_markup
 from app.settings import JobSource, read_settings
 
 
@@ -17,6 +17,7 @@ class ApplicationPage:
     field_labels: tuple[str, ...] = ()
     next_url: str | None = None
     closure_reason: str | None = None
+    required_questions: tuple[str | None, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -86,8 +87,12 @@ def _read_http_page(url: str, *, inspect_form: bool) -> ApplicationPage:
                 if 200 <= response.status < 300:
                     if inspect_form and response.headers.get_content_type() == "text/html":
                         encoding = response.headers.get_content_charset() or "utf-8"
-                        field_labels, next_url = read_form_markup(response.read().decode(encoding))
-                        return ApplicationPage(field_labels=field_labels, next_url=next_url)
+                        field_labels, required_questions, next_url = read_form_markup(
+                            response.read().decode(encoding)
+                        )
+                        return ApplicationPage(
+                            field_labels=field_labels, next_url=next_url, required_questions=required_questions
+                        )
                     return ApplicationPage()
                 raise ApplicationNavigationError(f"O portal respondeu com HTTP {response.status}.")
     except (OSError, HTTPException, LookupError, ValueError) as error:
@@ -123,6 +128,12 @@ def _inspect_application(
                 return _ApplicationInspection(review_reason=reason)
             if reason := blocked_form_reason(page.field_labels, settings.blocked_data):
                 return _ApplicationInspection(review_reason=reason)
+            answered_questions = {question_key(entry.question) for entry in settings.application_answers}
+            for question in page.required_questions:
+                if question is None:
+                    return _ApplicationInspection(review_reason="Campo obrigatório sem identificação no formulário.")
+                if question_key(question) not in answered_questions:
+                    return _ApplicationInspection(review_reason=f"Pergunta obrigatória sem resposta: {question}")
             location = page.next_url
             if location is None:
                 return _ApplicationInspection()

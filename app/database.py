@@ -179,6 +179,15 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (11)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 12"
+        ).fetchone() is None:
+            connection.execute(
+                "ALTER TABLE candidatura.settings ADD COLUMN application_answers jsonb NOT NULL DEFAULT '[]'"
+            )
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (12)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

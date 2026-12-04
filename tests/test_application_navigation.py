@@ -206,6 +206,7 @@ def test_checks_each_form_before_advancing_and_preserves_review(
         authorized_destinations=[portal_origin],
         requirements=[],
         preferences=[],
+        application_answers=[{"question": "CPF", "answer": "Resposta fictícia"}],
     )
     with TestClient(create_app(**app_options)) as client:
         assert client.put("/api/configuracoes", json=settings.model_dump(mode="json")).status_code == 204
@@ -237,6 +238,90 @@ def test_checks_each_form_before_advancing_and_preserves_review(
     assert requests == expected_requests
     assert assessment.call_count == 1
     assert resume_cli.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("question", "field", "answer"),
+    [
+        (
+            "Qual é sua pretensão salarial?",
+            '<label for="salary">Qual é sua pretensão salarial?</label><input id="salary" type="number" required>',
+            "7000",
+        ),
+        (
+            "Você pode trabalhar aos sábados?",
+            '<label>Você pode trabalhar aos <strong>sábados?</strong><select required>'
+            '<option value="">Escolha</option><option>Sim</option></select></label>',
+            "Sim",
+        ),
+    ],
+    ids=["salary", "availability"],
+)
+@pytest.mark.parametrize("configured", [False, True], ids=["missing", "configured"])
+def test_checks_required_answers_and_continues_other_applications(
+    empty_database, application_portals, selected_application, question, field, answer, configured,
+):
+    (listing_port, portal_port, _), redirects, pages, _, requests = application_portals
+    portal_origin = f"http://127.0.0.1:{portal_port}"
+    listing, screening, assessment, resume_cli = selected_application
+    other_listing = listing.model_copy(update={
+        "external_id": "backend-2", "link": f"http://127.0.0.1:{listing_port}/outra-vaga",
+    })
+    resume_cli.side_effect = list(resume_cli.side_effect) * 2
+    redirects[listing_port, "/vaga"] = f"{portal_origin}/formulario"
+    redirects[listing_port, "/outra-vaga"] = f"{portal_origin}/outro-formulario"
+    pages[portal_port, "/formulario"] = (
+        f'<form action="/preencher" method="post">{field}</form>'
+        '<a rel="next" href="/revisar">Continuar</a>'
+    )
+    pages[portal_port, "/outro-formulario"] = (
+        f'<form action="/preencher" method="post">{field.replace(" required", "")}</form>'
+        '<a rel="next" href="/outra-revisao">Continuar</a>'
+    )
+    app_options = {
+        "source_readers": {JobSource.LINKEDIN_JOBS: lambda: [listing, other_listing]},
+        "profile_screening": screening,
+        "application_page_reader": read_http_application_page,
+    }
+    settings = Settings(
+        enabled_sources=[JobSource.LINKEDIN_JOBS],
+        blocked_data=["RG", "CPF"],
+        authorized_destinations=[portal_origin],
+        requirements=[],
+        preferences=[],
+        application_answers=[{"question": question.upper(), "answer": answer}] if configured else [],
+    )
+    visits = [(listing_port, "GET", "/vaga"), (portal_port, "GET", "/formulario")]
+    if configured:
+        visits.append((portal_port, "GET", "/revisar"))
+    other_visits = [
+        (listing_port, "GET", "/outra-vaga"),
+        (portal_port, "GET", "/outro-formulario"),
+        (portal_port, "GET", "/outra-revisao"),
+    ]
+    reason = f"Pergunta obrigatória sem resposta: {question}"
+
+    with TestClient(create_app(**app_options)) as client:
+        assert client.put("/api/configuracoes", json=settings.model_dump(mode="json")).status_code == 204
+        result = client.post("/coletas", follow_redirects=True)
+        assert result.status_code == 200, result.text
+        assert result.text.count(reason) == (0 if configured else 1)
+        if not configured:
+            assert f'<a href="{listing.link}">{listing.title}</a>' in result.text
+    assert requests == [*visits, *other_visits]
+
+    with TestClient(create_app(**app_options)) as client:
+        assert client.get("/").text == result.text
+        assert client.post("/coletas", follow_redirects=True).text == result.text
+    assert requests == [*visits, *other_visits, *(visits if configured else []), *other_visits]
+    assert assessment.call_count == (4 if configured else 3)
+    assert resume_cli.call_count == 4
+    with psycopg.connect(empty_database) as connection:
+        assert connection.execute(
+            "SELECT external_id, application_review_reason FROM candidatura.jobs ORDER BY external_id"
+        ).fetchall() == [
+            (listing.external_id, None if configured else reason), (other_listing.external_id, None),
+        ]
 
 
 def test_checks_destination_before_opening_next_form_screen(application_portals, selected_application):

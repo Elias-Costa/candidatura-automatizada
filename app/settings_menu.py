@@ -1,3 +1,4 @@
+import json
 import re
 from html import escape
 from pathlib import Path
@@ -50,6 +51,9 @@ def settings_menu(request: Request) -> HTMLResponse:
             authorized_destinations=escape("\n".join(settings.authorized_destinations)),
             requirements=escape("\n".join(settings.requirements)),
             preferences=escape("\n".join(settings.preferences)),
+            application_answers=escape(json.dumps(
+                [entry.model_dump() for entry in settings.application_answers], ensure_ascii=False
+            )),
             review_queue=review_queue,
         ),
         headers={"Cache-Control": "no-store"},

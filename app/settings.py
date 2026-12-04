@@ -1,8 +1,12 @@
 from enum import StrEnum
+from typing import Annotated
 
 import psycopg
 from psycopg.rows import dict_row
-from pydantic import BaseModel, ConfigDict
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+
+from app.application_form import question_key
 
 
 class JobSource(StrEnum):
@@ -20,6 +24,16 @@ class JobSource(StrEnum):
     REVELO = "Revelo"
 
 
+type NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class ApplicationAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: NonEmptyText
+    answer: NonEmptyText
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -28,6 +42,14 @@ class Settings(BaseModel):
     authorized_destinations: list[str]
     requirements: list[str]
     preferences: list[str]
+    application_answers: list[ApplicationAnswer] = Field(default_factory=list)
+
+    @field_validator("application_answers")
+    @classmethod
+    def require_unique_questions(cls, answers: list[ApplicationAnswer]) -> list[ApplicationAnswer]:
+        if len({question_key(entry.question) for entry in answers}) != len(answers):
+            raise ValueError("Cadastre uma única resposta por pergunta.")
+        return answers
 
 
 def read_settings(database_url: str) -> Settings:
@@ -35,7 +57,7 @@ def read_settings(database_url: str) -> Settings:
         row = connection.execute(
             """
             SELECT enabled_sources, blocked_data, authorized_destinations,
-                   requirements, preferences
+                   requirements, preferences, application_answers
             FROM candidatura.settings
             WHERE singleton
             """
@@ -47,6 +69,9 @@ def read_settings(database_url: str) -> Settings:
 
 
 def write_settings(database_url: str, settings: Settings) -> None:
+    values = settings.model_dump(mode="json", exclude_unset=True)
+    answers = values.get("application_answers")
+    values["application_answers"] = Jsonb(answers) if answers is not None else None
     with psycopg.connect(database_url, connect_timeout=5) as connection:
         result = connection.execute(
             """
@@ -55,10 +80,11 @@ def write_settings(database_url: str, settings: Settings) -> None:
                 blocked_data = %(blocked_data)s,
                 authorized_destinations = %(authorized_destinations)s,
                 requirements = %(requirements)s,
-                preferences = %(preferences)s
+                preferences = %(preferences)s,
+                application_answers = COALESCE(%(application_answers)s, application_answers)
             WHERE singleton
             """,
-            settings.model_dump(mode="json"),
+            values,
         )
         if result.rowcount != 1:
             raise RuntimeError("As configurações ainda não foram inicializadas.")
