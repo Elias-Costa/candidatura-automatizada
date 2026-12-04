@@ -5,6 +5,7 @@ from pathlib import Path
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app import codex_cli, profile_screening
@@ -52,7 +53,12 @@ AD_ONLY_SKILL_CLAIM = "Participei da migração de relatórios para o PostgreSQL
 
 
 @pytest.fixture
-def simulated_cli(monkeypatch):
+def exhausted_at() -> set[type[ResumeDraft] | type[ResumeReview]]:
+    return set()
+
+
+@pytest.fixture
+def simulated_cli(monkeypatch, exhausted_at):
     def assess(prompt: str, model: type[ProfileAssessment]) -> ProfileAssessment:
         inputs = json.loads(prompt.split("\n\n", 1)[1])
         excerpt = CLAIMS[inputs["vaga"]["title"]]["evidence"]
@@ -74,6 +80,7 @@ def simulated_cli(monkeypatch):
         schema = Path(command[command.index("--output-schema") + 1])
         response_schema = json.loads(schema.read_text(encoding="utf-8"))
         if response_schema == ResumeReview.model_json_schema():
+            stage = ResumeReview
             assert set(inputs) == {"claims"}
             claims = inputs["claims"]
             assert [claim["number"] for claim in claims] == list(range(1, len(claims) + 1))
@@ -81,6 +88,7 @@ def simulated_cli(monkeypatch):
             review_calls.append(pairs)
             response = {"reviews": reviews[pairs]}
         else:
+            stage = ResumeDraft
             assert response_schema == ResumeDraft.model_json_schema()
             assert inputs["trechos_do_material_base"] == list(SCREENING.evidence)
             title = inputs["vaga"]["title"]
@@ -89,6 +97,12 @@ def simulated_cli(monkeypatch):
             )
             draft_calls.append(title)
             response = drafts[title]
+        if stage in exhausted_at:
+            event = json.dumps({
+                "type": "turn.failed",
+                "error": {"message": "You’ve hit your usage limit. Try again later."},
+            })
+            return subprocess.CompletedProcess(command, 1, event, "")
         output = Path(command[command.index("--output-last-message") + 1])
         output.write_text(json.dumps(response), encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, "", "")
@@ -178,6 +192,11 @@ def test_invalid_draft_is_rejected_and_can_be_generated_again_after_restart(
         assert error_message in response.json()["detail"]
         assert fetch_version(client, JobSource.PROGRAMATHOR, API_JOB.external_id).status_code == 404
 
+    with psycopg.connect(empty_database) as connection:
+        assert connection.execute(
+            "SELECT resume_usage_paused_at FROM candidatura.jobs"
+        ).fetchone() == (None,)
+
     assert review_calls == []
     drafts[API_JOB.title] = {"claims": [valid_claim]}
     with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
@@ -189,6 +208,75 @@ def test_invalid_draft_is_rejected_and_can_be_generated_again_after_restart(
         assert version.json()["claims"] == [valid_claim]
     assert draft_calls == [API_JOB.title, API_JOB.title]
     assert review_calls == [((valid_claim["text"], valid_claim["evidence"]),)]
+
+
+@pytest.mark.parametrize("stage", [ResumeDraft, ResumeReview], ids=["draft", "fidelity"])
+def test_resume_recovers_from_usage_exhaustion_after_restart(
+    empty_database, monkeypatch, simulated_cli, exhausted_at, simulated_portal, stage,
+):
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    _, _, draft_calls, review_calls = simulated_cli
+    link, portal_requests = simulated_portal
+    job = API_JOB.model_copy(update={"link": link})
+    source = JobSource.PROGRAMATHOR
+    readers = {source: lambda: [job]}
+    exhausted_at.add(stage)
+
+    with psycopg.connect(empty_database, autocommit=True, row_factory=dict_row) as connection:
+        history_query = """
+            SELECT job.source, job.external_id, job.collected_at, job.resume_usage_paused_at,
+                   assessment.decision, assessment.reason, assessment.evidence,
+                   version.version_id, version.fidelity_checked
+            FROM candidatura.jobs AS job
+            JOIN candidatura.profile_assessments AS assessment USING (source, external_id)
+            LEFT JOIN candidatura.resume_versions AS version USING (source, external_id)
+        """
+        with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+            configure_sources(client, source)
+            response = client.post("/api/coletas")
+            assert response.status_code == 503, response.text
+            assert "franquia de uso está esgotada" in response.json()["detail"]
+            assert fetch_version(client, source, job.external_id).status_code == 404
+
+        [paused] = connection.execute(history_query).fetchall()
+        assert paused["source"] == source
+        assert paused["external_id"] == job.external_id
+        assert paused["decision"] == "selected"
+        assert paused["resume_usage_paused_at"] is not None
+        assert paused["version_id"] is None
+        assert portal_requests == []
+
+        with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+            assert connection.execute(history_query).fetchall() == [paused]
+            assert fetch_version(client, source, job.external_id).status_code == 404
+            assert client.post("/api/coletas").status_code == 503
+            assert connection.execute(history_query).fetchall() == [paused]
+            assert portal_requests == []
+
+            exhausted_at.clear()
+            retry = client.post("/api/coletas")
+            assert retry.status_code == 200, retry.text
+            assert retry.json()["new_jobs"] == []
+            version = fetch_version(client, source, job.external_id)
+            assert version.status_code == 200, version.text
+            assert version.json()["claims"] == [CLAIMS[job.title]]
+            assert version.json()["fidelity_checked"] is True
+
+            assert client.post("/api/coletas").status_code == 200
+            assert fetch_version(client, source, job.external_id).json() == version.json()
+
+        [resumed] = connection.execute(history_query).fetchall()
+        assert str(resumed["version_id"]) == version.json()["version_id"]
+        assert resumed == {
+            **paused,
+            "version_id": resumed["version_id"],
+            "fidelity_checked": True,
+        }
+
+    assert draft_calls == [job.title] * 3
+    claim = CLAIMS[job.title]
+    assert review_calls == [((claim["text"], claim["evidence"]),)] * (3 if stage is ResumeReview else 1)
+    assert portal_requests == []
 
 
 @pytest.mark.parametrize(
@@ -247,7 +335,8 @@ def test_existing_resume_keeps_its_id_and_requires_review(
 
     with psycopg.connect(empty_database) as connection:
         connection.execute("ALTER TABLE candidatura.resume_versions DROP COLUMN fidelity_checked")
-        connection.execute("DELETE FROM candidatura.schema_migrations WHERE version = 8")
+        connection.execute("ALTER TABLE candidatura.jobs DROP COLUMN resume_usage_paused_at")
+        connection.execute("DELETE FROM candidatura.schema_migrations WHERE version > 7")
         version_id, = connection.execute(
             """
             INSERT INTO candidatura.resume_versions (source, external_id, claims)

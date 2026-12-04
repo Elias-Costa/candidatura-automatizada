@@ -42,7 +42,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":8}
+{"status":"ok","schema_version":9}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -96,6 +96,10 @@ Invoke-RestMethod "http://127.0.0.1:8000/api/curriculos?source=$origem&external_
 
 Substitua `Programathor` e `id-da-vaga-selecionada` pelos valores da vaga selecionada. A API devolve HTTP 404 quando ela ainda está sem versão. Para reproduzir o cenário com material fictício e CLI simulado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_resume_generation.py`.
 
+### Retomar um currículo após o limite de uso
+
+Se o CLI informar que atingiu o limite de uso durante a geração ou a conferência, a coleta retorna HTTP 503. O primeiro registro da pausa fica em `candidatura.jobs.resume_usage_paused_at`. Quando a franquia voltar, clique em **Buscar vagas** ou chame `POST /api/coletas`. Ao reencontrar a vaga, o fluxo aplica as verificações habituais e, se ela for selecionada, volta à personalização. A versão conferida encerra a pendência e o horário da pausa permanece no histórico.
+
 ## Teste de integração
 
 Com o ambiente virtual criado e o PostgreSQL ativo, configure `TEST_DATABASE_URL` para o banco de manutenção `postgres` da instância local de teste. O usuário precisa ter permissão para criar bancos. A suíte cria e remove um banco temporário próprio.
@@ -143,7 +147,11 @@ print(resposta.model_dump_json())
 '@ | .\.venv\Scripts\python.exe -
 ```
 
-Em 3 de dezembro de 2026, o ensaio pelo adaptador com o CLI oficial `0.173.0-alpha.4.1` retornou os dois campos esperados. A consulta de uso indicou franquia disponível e saldo extra zero. O teste de pausa e retomada por esgotamento fica para a etapa 11. O aceite de uso automático com créditos pagos segue pendente de uma proteção verificável.
+Em 3 de dezembro de 2026, o ensaio pelo adaptador com o CLI oficial `0.173.0-alpha.4.1` retornou os dois campos esperados. A consulta de uso indicou franquia disponível e saldo extra zero.
+
+A etapa 11 testa a pausa e a retomada após reinício com o CLI simulado, PostgreSQL local e zero envios ao portal simulado. O evento usado na simulação segue o código-fonte da versão instalada. A confirmação de esgotamento no CLI oficial com saldo extra zero segue pendente. [Eventos de falha do Codex CLI 0.173.0-alpha.4.1](https://raw.githubusercontent.com/openai/codex/rust-v0.173.0-alpha.4.1/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L521-L540)
+
+A proteção do saldo pago também aguarda evidência própria. Segundo a documentação da OpenAI, o Codex pode usar créditos automaticamente depois que a franquia termina. O uso automático da aplicação em conta com saldo pago aguarda uma proteção verificável. [Regras de créditos do ChatGPT](https://help.openai.com/en/articles/12642688-using-credits-for-flexible-usage-in-chatgpt-personal-plans)
 
 ## Checagem de Python no Codex
 

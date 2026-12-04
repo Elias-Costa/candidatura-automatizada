@@ -23,6 +23,28 @@ class CodexCliError(RuntimeError):
     """A chamada ao Codex CLI não produziu uma resposta utilizável."""
 
 
+class CodexUsageLimitError(CodexCliError):
+    """O Codex CLI informou que atingiu o limite de uso."""
+
+
+def _usage_limit_reported(events: str) -> bool:
+    for line in events.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "turn.failed":
+            continue
+
+        error = event.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        if isinstance(message, str) and message.replace("’", "'").startswith(
+            ("You've hit your usage limit.", "You've hit your usage limit for ")
+        ):
+            return True
+    return False
+
+
 def _run(
     command: list[str], *, directory: Path, env: dict[str, str], timeout: int, stdin: str = ""
 ) -> subprocess.CompletedProcess[str]:
@@ -80,6 +102,7 @@ def run_codex(prompt: str, response_model: type[ResponseModel]) -> ResponseModel
                 "--sandbox", "read-only",
                 "--ephemeral",
                 "--skip-git-repo-check",
+                "--json",
                 "--output-schema", str(schema),
                 "--output-last-message", str(output),
                 "-",
@@ -90,6 +113,8 @@ def run_codex(prompt: str, response_model: type[ResponseModel]) -> ResponseModel
             stdin=prompt,
         )
         if result.returncode:
+            if _usage_limit_reported(result.stdout):
+                raise CodexUsageLimitError("O Codex CLI informou que a franquia de uso está esgotada.")
             raise CodexCliError(f"O Codex CLI terminou com código {result.returncode}.")
 
         try:

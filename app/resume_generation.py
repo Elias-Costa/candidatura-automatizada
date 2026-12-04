@@ -9,7 +9,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.codex_cli import CodexCliError, run_codex
+from app.codex_cli import CodexCliError, CodexUsageLimitError, run_codex
 from app.profile_screening import NonEmptyText
 from app.settings import JobSource
 
@@ -123,11 +123,25 @@ def generate_resume(database_url: str, job: CollectedJob, evidence: tuple[str, .
             return
 
         version_id = candidate["version_id"]
-        if version_id is None:
-            draft = _draft_resume(job, evidence)
-        else:
-            draft = ResumeDraft.model_validate({"claims": candidate["claims"]})
-        check_resume_fidelity(draft, evidence)
+        try:
+            if version_id is None:
+                draft = _draft_resume(job, evidence)
+            else:
+                draft = ResumeDraft.model_validate({"claims": candidate["claims"]})
+            check_resume_fidelity(draft, evidence)
+        except CodexUsageLimitError:
+            connection.execute(
+                """
+                UPDATE candidatura.jobs
+                SET resume_usage_paused_at = statement_timestamp()
+                WHERE source = %(source)s AND external_id = %(external_id)s
+                  AND resume_usage_paused_at IS NULL
+                """,
+                identity,
+            )
+            # Salva a pausa antes de propagar a falha que encerra a coleta.
+            connection.commit()
+            raise
 
         # A triagem e a avaliação podem mudar durante a chamada. Confira ambas sob o
         # mesmo bloqueio da vaga usado ao gravar a decisão de aderência.

@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 
-from app.codex_cli import CodexCliError
+from app.codex_cli import CodexCliError, CodexUsageLimitError
 from app.collection import CollectionResult, SourceReader, collect_jobs
 from app.database import initialize_database, read_schema_version
 from app.profile_screening import ProfileScreening
@@ -52,6 +52,8 @@ def run_collection(request: Request) -> CollectionResult:
             request.app.state.source_readers,
             profile_screening=request.app.state.profile_screening,
         )
+    except CodexUsageLimitError as error:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
     except CodexCliError as error:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
 
