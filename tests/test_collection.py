@@ -46,9 +46,11 @@ def test_manual_collection_queries_only_enabled_source_and_preserves_job_after_r
     assert response.status_code == 200
     assert response.json()["queried_sources"] == ["Programathor"]
     [new_job] = response.json()["new_jobs"]
-    collected_at = datetime.fromisoformat(new_job.pop("collected_at"))
+    collected_at_json = new_job.pop("collected_at")
+    collected_at = datetime.fromisoformat(collected_at_json)
     assert started_at <= collected_at <= finished_at
     assert new_job == {**listing.model_dump(), "source": "Programathor"}
+    assert response.json()["eligible_jobs"] == response.json()["new_jobs"]
     enabled_reader.assert_called_once_with()
     disabled_reader.assert_not_called()
 
@@ -56,14 +58,18 @@ def test_manual_collection_queries_only_enabled_source_and_preserves_job_after_r
         response = client.post("/api/coletas")
 
     assert response.status_code == 200
-    assert response.json() == {"queried_sources": ["Programathor"], "new_jobs": []}
+    assert response.json() == {
+        "queried_sources": ["Programathor"],
+        "new_jobs": [],
+        "eligible_jobs": [{**new_job, "collected_at": collected_at_json}],
+    }
     assert enabled_reader.call_count == 2
     disabled_reader.assert_not_called()
 
     with psycopg.connect(empty_database, row_factory=dict_row) as connection:
         saved_jobs = connection.execute(
             """
-            SELECT source, external_id, title, company, description, link, collected_at
+            SELECT source, external_id, title, company, description, link, work_mode, collected_at
             FROM candidatura.jobs
             """
         ).fetchall()

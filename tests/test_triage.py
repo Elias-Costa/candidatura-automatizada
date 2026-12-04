@@ -8,6 +8,7 @@ from app.database import initialize_database
 from app.main import create_app
 from app.settings import JobSource
 from app.simulated_sources import read_simulated_programathor
+from app.triage import WorkMode
 
 
 def test_manual_collection_triages_blocked_requests_and_preserves_review_after_restart(
@@ -76,7 +77,10 @@ def test_manual_collection_triages_blocked_requests_and_preserves_review_after_r
     with TestClient(create_app(source_readers=readers)) as client:
         response = client.post("/api/coletas")
         assert response.status_code == 200
-        assert response.json() == {"queried_sources": ["Programathor"], "new_jobs": []}
+        result = response.json()
+        assert result["queried_sources"] == ["Programathor"]
+        assert result["new_jobs"] == []
+        assert [job["external_id"] for job in result["eligible_jobs"]] == [without_request.external_id]
 
     with psycopg.connect(empty_database, row_factory=dict_row) as connection:
         assert connection.execute(stored_jobs_sql).fetchall() == first_triage
@@ -91,9 +95,12 @@ def test_collection_triages_existing_job_after_schema_upgrade(
     readers = {JobSource.PROGRAMATHOR: read_simulated_programathor}
     with psycopg.connect(empty_database) as connection:
         connection.execute(
-            "ALTER TABLE candidatura.jobs DROP COLUMN triage_status, DROP COLUMN triage_reason"
+            """
+            ALTER TABLE candidatura.jobs
+            DROP COLUMN triage_status, DROP COLUMN triage_reason, DROP COLUMN work_mode
+            """
         )
-        connection.execute("DELETE FROM candidatura.schema_migrations WHERE version = 4")
+        connection.execute("DELETE FROM candidatura.schema_migrations WHERE version > 3")
         connection.execute("UPDATE candidatura.settings SET enabled_sources = ARRAY['Programathor']")
         original_job = connection.execute(
             """
@@ -105,11 +112,118 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         ).fetchone()
 
     with TestClient(create_app(source_readers=readers)) as client:
-        assert client.get("/health").json()["schema_version"] == 4
+        assert client.get("/health").json()["schema_version"] == 5
         response = client.post("/api/coletas")
         assert response.status_code == 200
         assert response.json()["new_jobs"] == []
 
     with psycopg.connect(empty_database) as connection:
         saved_jobs = connection.execute("SELECT * FROM candidatura.jobs").fetchall()
-    assert saved_jobs == [(*original_job, "awaiting_review", "Dados bloqueados solicitados no anúncio: RG")]
+    assert saved_jobs == [
+        (*original_job, "awaiting_review", "Dados bloqueados solicitados no anúncio: RG", None)
+    ]
+
+
+def test_collection_applies_remote_requirement_then_ranks_the_same_jobs_after_restart(
+    empty_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    remote_job = SourceJob(
+        external_id="remota",
+        title="Pessoa desenvolvedora Python",
+        company="Empresa Fictícia",
+        description="Desenvolvimento Python.",
+        link="https://vagas.example/vagas/remota",
+        work_mode=WorkMode.REMOTE,
+    )
+    hybrid_job = remote_job.model_copy(
+        update={
+            "external_id": "hibrida",
+            "link": "https://vagas.example/vagas/hibrida",
+            "work_mode": WorkMode.HYBRID,
+        }
+    )
+    unknown_job = remote_job.model_copy(
+        update={
+            "external_id": "sem-modalidade",
+            "link": "https://vagas.example/vagas/sem-modalidade",
+            "work_mode": None,
+        }
+    )
+    blocked_job = hybrid_job.model_copy(
+        update={
+            "external_id": "pede-rg",
+            "description": "Informe o RG.",
+            "link": "https://vagas.example/vagas/pede-rg",
+        }
+    )
+    readers = {JobSource.PROGRAMATHOR: lambda: [hybrid_job, remote_job, unknown_job, blocked_job]}
+    settings = {
+        "enabled_sources": ["Programathor"],
+        "blocked_data": ["RG", "CPF"],
+        "authorized_destinations": [],
+        "requirements": ["Trabalho remoto"],
+        "preferences": ["trabalho remoto"],
+    }
+    decisions_sql = """
+        SELECT external_id, work_mode, triage_status, triage_reason, collected_at
+        FROM candidatura.jobs ORDER BY external_id
+    """
+
+    with TestClient(create_app(source_readers=readers)) as client:
+        assert client.put("/api/configuracoes", json=settings).status_code == 204
+        response = client.post("/api/coletas")
+        assert response.status_code == 200
+        assert [job["external_id"] for job in response.json()["eligible_jobs"]] == ["remota"]
+        assert len(response.json()["new_jobs"]) == 4
+        panel = client.get("/").text
+        assert unknown_job.link in panel
+        assert "Trabalho remoto é obrigatório e a modalidade da vaga não foi informada." in panel
+        assert blocked_job.link in panel
+        assert "Dados bloqueados solicitados no anúncio: RG" in panel
+        assert hybrid_job.link not in panel
+
+    with psycopg.connect(empty_database) as connection:
+        first_decisions = connection.execute(decisions_sql).fetchall()
+    assert [row[:-1] for row in first_decisions] == [
+        (
+            "hibrida", "híbrido", "discarded",
+            "Trabalho remoto é obrigatório e a vaga tem regime híbrido.",
+        ),
+        ("pede-rg", "híbrido", "awaiting_review", "Dados bloqueados solicitados no anúncio: RG"),
+        (
+            "remota", "remoto", "ready_for_screening",
+            "A vaga atende à condição obrigatória de trabalho remoto.",
+        ),
+        (
+            "sem-modalidade", None, "awaiting_review",
+            "Trabalho remoto é obrigatório e a modalidade da vaga não foi informada.",
+        ),
+    ]
+
+    with TestClient(create_app(source_readers=readers)) as client:
+        assert client.get("/").text == panel
+        with psycopg.connect(empty_database) as connection:
+            assert connection.execute(decisions_sql).fetchall() == first_decisions
+
+        settings["requirements"] = []
+        assert client.put("/api/configuracoes", json=settings).status_code == 204
+        response = client.post("/api/coletas")
+        assert response.status_code == 200
+        assert response.json()["new_jobs"] == []
+        assert [job["external_id"] for job in response.json()["eligible_jobs"]] == ["remota", "hibrida"]
+
+    with psycopg.connect(empty_database) as connection:
+        second_decisions = connection.execute(decisions_sql).fetchall()
+    first_hybrid, first_blocked, first_remote, first_unknown = first_decisions
+    hybrid, blocked, remote, unknown = second_decisions
+    assert hybrid == (
+        "hibrida", "híbrido", "ready_for_screening",
+        "A vaga segue elegível sem atender à preferência por trabalho remoto.", first_hybrid[-1],
+    )
+    assert remote == (
+        "remota", "remoto", "ready_for_screening",
+        "A vaga atende à preferência por trabalho remoto.", first_remote[-1],
+    )
+    assert blocked == first_blocked
+    assert unknown == first_unknown

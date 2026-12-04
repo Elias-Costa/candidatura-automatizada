@@ -1,5 +1,12 @@
 import re
+from enum import StrEnum
 from unicodedata import normalize
+
+
+class WorkMode(StrEnum):
+    REMOTE = "remoto"
+    HYBRID = "híbrido"
+    ON_SITE = "presencial"
 
 
 REQUEST_CUE = (
@@ -12,6 +19,10 @@ REQUEST = re.compile(
 )
 ITEM_START = r"(?:^|,\s*|\s+(?:e|ou)\s+)"
 ITEM_PREFIX = r"(?:(?:o|a|os|as|seu|sua|seus|suas|um|uma|número|cópia|de|do|da|dos|das)\s+)*"
+
+
+def has_remote_work_criterion(criteria: list[str]) -> bool:
+    return any(" ".join(criterion.casefold().split()) == "trabalho remoto" for criterion in criteria)
 
 
 def blocked_data_reason(description: str, blocked_data: list[str]) -> str | None:
@@ -33,3 +44,38 @@ def blocked_data_reason(description: str, blocked_data: list[str]) -> str | None
     if matched_data:
         return "Dados bloqueados solicitados no anúncio: " + ", ".join(matched_data.values())
     return None
+
+
+def screen_job(
+    description: str,
+    work_mode: WorkMode | None,
+    blocked_data: list[str],
+    *,
+    remote_required: bool,
+    remote_preferred: bool,
+) -> tuple[str, str | None]:
+    if reason := blocked_data_reason(description, blocked_data):
+        return "awaiting_review", reason
+
+    if remote_required:
+        if work_mode is None:
+            return (
+                "awaiting_review",
+                "Trabalho remoto é obrigatório e a modalidade da vaga não foi informada.",
+            )
+        if work_mode != WorkMode.REMOTE:
+            return (
+                "discarded",
+                f"Trabalho remoto é obrigatório e a vaga tem regime {work_mode.value}.",
+            )
+        return "ready_for_screening", "A vaga atende à condição obrigatória de trabalho remoto."
+
+    if remote_preferred:
+        if work_mode == WorkMode.REMOTE:
+            return "ready_for_screening", "A vaga atende à preferência por trabalho remoto."
+        return (
+            "ready_for_screening",
+            "A vaga segue elegível sem atender à preferência por trabalho remoto.",
+        )
+
+    return "ready_for_screening", None

@@ -42,7 +42,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":4}
+{"status":"ok","schema_version":5}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -72,6 +72,8 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/coletas | ConvertTo-Jso
 A resposta lista as fontes consultadas e as vagas recém-registradas. A simulação retorna uma vaga fictícia com cargo, empresa, descrição, origem, link e data da coleta. Em uma nova busca no mesmo banco, a fonte é consultada novamente e a vaga já registrada fica fora da lista de novas vagas. A demonstração usa dados em memória e grava o resultado no PostgreSQL local.
 
 O fluxo LangGraph também verifica pedidos explícitos no anúncio, como “informe o RG”, usando **Dados bloqueados** do menu. A vaga fictícia pede RG. Com a configuração inicial, o PostgreSQL grava `awaiting_review` e o motivo `Dados bloqueados solicitados no anúncio: RG` nas colunas `triage_status` e `triage_reason` de `candidatura.jobs`.
+
+Para filtrar por modalidade, coloque `Trabalho remoto` em **Condições obrigatórias**. Se a fonte informar regime híbrido ou presencial, a triagem descarta a vaga e grava o motivo. Se a fonte omitir a modalidade, a vaga vai para **Vagas para analisar**. Ao mover o critério para **Preferências de classificação** e buscar de novo, a API lista em `eligible_jobs` as vagas elegíveis da busca, com as remotas primeiro. Uma vaga descartada pela condição pode voltar a ser elegível na nova busca. A avaliação dos demais critérios de aderência segue no roteiro de implementação.
 
 ## Teste de integração
 
