@@ -61,6 +61,23 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (3)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 4"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                ALTER TABLE candidatura.jobs
+                    ADD COLUMN triage_status text NOT NULL DEFAULT 'pending',
+                    ADD COLUMN triage_reason text,
+                    ADD CONSTRAINT jobs_triage_state CHECK (
+                        (triage_status IN ('pending', 'ready_for_screening') AND triage_reason IS NULL)
+                        OR (triage_status = 'awaiting_review' AND triage_reason IS NOT NULL)
+                    )
+                """
+            )
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (4)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

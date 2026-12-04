@@ -4,9 +4,9 @@ Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatí
 
 ## Estado do projeto
 
-O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL, oferece um menu para editar as configurações e permite demonstrar a coleta manual em uma fonte simulada. A rota `GET /health` consulta a versão registrada no banco.
+O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL, oferece um menu para editar as configurações e permite demonstrar a coleta e a triagem de dados bloqueados em uma fonte simulada. A rota `GET /health` consulta a versão registrada no banco.
 
-A integração com fontes reais, a triagem, a geração de currículos, o painel de análise, o agendamento e o envio de candidaturas estão no roteiro de implementação.
+A integração com fontes reais, a seleção por aderência, a geração de currículos, o painel de análise, o agendamento e o envio de candidaturas estão no roteiro de implementação.
 
 ## Executar localmente no Windows
 
@@ -42,7 +42,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":3}
+{"status":"ok","schema_version":4}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -69,6 +69,8 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/coletas | ConvertTo-Jso
 
 A resposta lista as fontes consultadas e as vagas recém-registradas. A simulação retorna uma vaga fictícia com cargo, empresa, descrição, origem, link e data da coleta. Em uma nova busca no mesmo banco, a fonte é consultada novamente e a vaga já registrada fica fora da lista de novas vagas. A demonstração usa dados em memória e grava o resultado no PostgreSQL local.
 
+O fluxo LangGraph também verifica pedidos explícitos no anúncio, como “informe o RG”, usando **Dados bloqueados** do menu. A vaga fictícia pede RG. Com a configuração inicial, o PostgreSQL grava `awaiting_review` e o motivo `Dados bloqueados solicitados no anúncio: RG` nas colunas `triage_status` e `triage_reason` de `candidatura.jobs`.
+
 ## Teste de integração
 
 Com o ambiente virtual criado e o PostgreSQL ativo, configure `TEST_DATABASE_URL` para o banco de manutenção `postgres` da instância local de teste. O usuário precisa ter permissão para criar bancos. A suíte cria e remove um banco temporário próprio.
@@ -80,7 +82,7 @@ $env:TEST_DATABASE_URL = 'postgresql://postgres@127.0.0.1:55432/postgres'
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-A suíte verifica a inicialização em banco vazio, as atualizações de esquema das versões 1 e 2, a preservação das configurações após reiniciar e a coleta repetida com duas fontes simuladas. Os testes usam apenas a aplicação e o banco locais.
+A suíte verifica a inicialização em banco vazio, a atualização das versões anteriores do esquema, a coleta nas fontes habilitadas e a triagem de anúncios fictícios. Os testes conferem a persistência das configurações e das pendências de análise após reiniciar a aplicação. Eles usam apenas a aplicação e o banco locais.
 
 Ao terminar, encerre o Uvicorn com `Ctrl+C`. Se tiver iniciado a instância isolada, execute `pg_ctl -D $dados -m fast -w stop` no terminal em que definiu `$dados`.
 
@@ -91,6 +93,17 @@ No Windows, abra o Codex CLI a partir do repositório com `git` e Python 3.12 ou
 Após `apply_patch`, o `PostToolUse` localiza `scripts/check_python_patch.py` na raiz do Git e o executa com Python. O script lê os cabeçalhos do patch e compila em memória os arquivos `.py` afetados que ainda existem. A checagem roda uma vez por patch com Python e devolve ao Codex os erros encontrados. Edições apenas de Markdown não compilam arquivos. A checagem usa somente a biblioteca padrão, sem carregar a aplicação ou gerar arquivos `.pyc`.
 
 Para conferir o hook em uma cópia de teste, peça ao Codex para criar `exemplo.py` com `def exemplo(` via `apply_patch`. O retorno deve mostrar `SyntaxError`. Corrija para `def exemplo():` com `pass` no corpo e confira a mensagem de sucesso. Depois edite apenas um `.md` e confira a ausência de mensagem da checagem.
+
+## Skill LangChain para o fluxo LangGraph
+
+A etapa 03A adota a skill `langchain-build-agent` na revisão `9002566fcf20fb3df65f42da4d316f5643f71c9e`. [Skill oficial da LangChain na revisão adotada](https://github.com/langchain-ai/langchain-skills/tree/9002566fcf20fb3df65f42da4d316f5643f71c9e/skills/langchain-build-agent)
+
+Em outra cópia, peça ao Codex para usar `$skill-installer` com o repositório `langchain-ai/langchain-skills`, a revisão indicada e o projeto como destino.
+
+Abra uma nova sessão do Codex na raiz e invoque `$langchain-build-agent`. Consulte a skill na etapa 04 e volte a usá-la nas etapas 11 e 16. Para revisar a retomada, use dois casos fictícios.
+
+- **Currículo interrompido (etapa 11, RNF02).** Após reiniciar, a mesma vaga deve conservar a personalização pendente e poder retomá-la quando houver franquia. Enquanto estiver pendente, o portal simulado deve registrar zero tentativas.
+- **Envio sem confirmação (etapa 16, RF07 e RNF02).** Se o portal simulado recebeu a candidatura e a conexão caiu antes de responder, o histórico deve preservar a tentativa sem confirmação após reiniciar e reencontrar a vaga. O portal deve continuar com exatamente uma tentativa recebida.
 
 ## Fluxo planejado
 
@@ -108,9 +121,9 @@ Os critérios de seleção para o perfil real e o tratamento de perguntas obriga
 | Componente | Papel no projeto |
 | --- | --- |
 | Python, FastAPI e Uvicorn | Executam a API local. |
-| PostgreSQL e Psycopg | Inicializam o esquema e armazenam configurações e vagas. O banco também armazenará currículos e histórico. |
-| pytest | Verifica a inicialização, as migrações, a persistência das configurações e a coleta simulada com PostgreSQL local. |
-| LangGraph e Pydantic | Coordenarão as etapas do fluxo e validarão a estrutura dos dados. |
+| PostgreSQL e Psycopg | Inicializam o esquema e armazenam configurações, vagas e resultados da triagem. O banco também armazenará currículos e histórico. |
+| pytest | Verifica a inicialização, as migrações, a persistência das configurações, a coleta e a triagem simulada com PostgreSQL local. |
+| LangGraph e Pydantic | Coordenam a coleta e a triagem e validam a estrutura dos dados. |
 | Codex CLI | Executará as tarefas de triagem e personalização com login pelo ChatGPT e uso restrito à franquia incluída na assinatura. |
 
 Em 3 de dezembro de 2026, um ensaio isolado com uma vaga e um perfil fictícios confirmou que Python conseguiu acionar o Codex CLI e receber uma resposta estruturada. O teste ocorreu com franquia disponível e saldo extra zerado. A pausa por esgotamento da franquia e a proteção contra consumo de créditos pagos ainda precisam ser validadas.
