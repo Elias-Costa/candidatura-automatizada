@@ -2,6 +2,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from app.database import initialize_database
 from app.main import create_app
 
 
@@ -19,9 +20,9 @@ def test_startup_initializes_empty_database_and_preserves_version_on_restart(
         with TestClient(create_app()) as client:
             first_health = client.get("/health")
         assert first_health.status_code == 200
-        assert first_health.json() == {"status": "ok", "schema_version": 2}
+        assert first_health.json() == {"status": "ok", "schema_version": 3}
         first_migrations = connection.execute(migration_query).fetchall()
-        assert [version for version, _ in first_migrations] == [1, 2]
+        assert [version for version, _ in first_migrations] == [1, 2, 3]
 
         with TestClient(create_app()) as client:
             second_health = client.get("/health")
@@ -49,9 +50,35 @@ def test_startup_adds_settings_to_an_existing_version_one_database(
         ).fetchone()
 
         with TestClient(create_app()) as client:
-            assert client.get("/health").json() == {"status": "ok", "schema_version": 2}
+            assert client.get("/health").json() == {"status": "ok", "schema_version": 3}
             assert 'name="blocked_data">RG\nCPF</textarea>' in client.get("/").text
 
         assert connection.execute(
             "SELECT version, applied_at FROM candidatura.schema_migrations WHERE version = 1"
         ).fetchone() == original_migration
+
+
+def test_startup_adds_job_storage_to_version_two_and_preserves_settings(
+    empty_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    initialize_database(empty_database)
+
+    with psycopg.connect(empty_database, autocommit=True) as connection:
+        # Reproduz o esquema da etapa 02 revertendo apenas a migração de vagas.
+        connection.execute("DROP TABLE candidatura.jobs")
+        connection.execute("DELETE FROM candidatura.schema_migrations WHERE version = 3")
+        connection.execute(
+            """
+            UPDATE candidatura.settings
+            SET enabled_sources = ARRAY['Programathor'], blocked_data = ARRAY['RG', 'CPF', 'CNH']
+            """
+        )
+        original_settings = connection.execute("SELECT * FROM candidatura.settings").fetchone()
+
+        with TestClient(create_app()) as client:
+            assert client.get("/health").json() == {"status": "ok", "schema_version": 3}
+
+        saved_settings = connection.execute("SELECT * FROM candidatura.settings").fetchone()
+        assert saved_settings == original_settings
+        assert connection.execute("SELECT count(*) FROM candidatura.jobs").fetchone() == (0,)

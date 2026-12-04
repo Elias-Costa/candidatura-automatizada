@@ -41,6 +41,26 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (2)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 3"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                CREATE TABLE candidatura.jobs (
+                    source text NOT NULL,
+                    external_id text NOT NULL,
+                    title text NOT NULL,
+                    company text NOT NULL,
+                    description text NOT NULL,
+                    link text NOT NULL,
+                    collected_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (source, external_id)
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (3)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

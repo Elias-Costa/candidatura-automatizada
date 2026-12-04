@@ -1,12 +1,14 @@
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 
+from app.collection import CollectionResult, SourceReader, collect_jobs
 from app.database import initialize_database, read_schema_version
+from app.settings import JobSource
 from app.settings_menu import router as settings_menu
 
 
@@ -39,9 +41,15 @@ def health(request: Request) -> dict[str, str | int]:
     return {"status": "ok", "schema_version": version}
 
 
-def create_app() -> FastAPI:
+def run_collection(request: Request) -> CollectionResult:
+    return collect_jobs(request.app.state.database_url, request.app.state.source_readers)
+
+
+def create_app(*, source_readers: Mapping[JobSource, SourceReader] | None = None) -> FastAPI:
     app = FastAPI(title="Candidatura automatizada", lifespan=lifespan)
+    app.state.source_readers = dict(source_readers or {})
     app.add_api_route("/health", health, methods=["GET"])
+    app.add_api_route("/api/coletas", run_collection, methods=["POST"])
     app.include_router(settings_menu)
     return app
 
