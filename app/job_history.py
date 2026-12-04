@@ -6,12 +6,14 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 import psycopg
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel
 
 from app.resume_generation import ResumeClaim
+from app.resume_pdf import render_resume_pdf
+from app.review_queue import is_openable_job_link
 from app.settings import JobSource
 
 router = APIRouter()
@@ -39,6 +41,11 @@ class JobHistory(JobHistoryEntry):
     application_receipt: str | None
     resume_version_id: UUID | None
     resume_claims: list[ResumeClaim] | None
+    resume_fidelity_checked: bool | None
+
+    @property
+    def checked_resume_claims(self) -> list[ResumeClaim] | None:
+        return self.resume_claims if self.resume_fidelity_checked else None
 
     @property
     def result(self) -> str:
@@ -66,7 +73,8 @@ def read_job_history(database_url: str, source: JobSource, external_id: str) -> 
                    ) AS review_reason,
                    jobs.application_closed_reason, jobs.application_attempt_id,
                    jobs.application_started_at, jobs.application_confirmed_at, jobs.application_receipt,
-                   resume.version_id AS resume_version_id, resume.claims AS resume_claims
+                   resume.version_id AS resume_version_id, resume.claims AS resume_claims,
+                   resume.fidelity_checked AS resume_fidelity_checked
             FROM candidatura.jobs AS jobs
             LEFT JOIN candidatura.profile_assessments AS assessment USING (source, external_id)
             LEFT JOIN candidatura.resume_versions AS resume
@@ -128,12 +136,15 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Vaga não encontrada no histórico.")
 
+    openable = is_openable_job_link(job.link)
     origin = _description_list(
         ("Empresa", job.company),
         ("Fonte", job.source.value),
-        ("Link do anúncio", job.link),
+        ("Link do anúncio", job.link if not openable else None),
         ("Coleta", _timestamp(job.collected_at)),
     )
+    if openable:
+        origin += f'<p><a href="{escape(job.link)}">Abrir anúncio</a></p>'
     selection = _description_list(
         ("Triagem", job.triage_reason if job.triage_reason != job.review_reason else None),
         ("Motivo da seleção", job.profile_reason if job.profile_decision == "selected" else None),
@@ -153,6 +164,11 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
         version_label = "Versão vinculada à tentativa" if job.application_attempt_id else "Versão preparada"
         claims = "".join(f"<li>{escape(claim.text)}</li>" for claim in job.resume_claims or [])
         resume = _description_list((version_label, str(job.resume_version_id))) + f"<ul>{claims}</ul>"
+        if job.checked_resume_claims:
+            query = urlencode({"source": job.source.value, "external_id": job.external_id})
+            resume += (
+                f'<p><a href="/historico/vaga/curriculo?{escape(query)}">Baixar currículo conferido (PDF)</a></p>'
+            )
 
     return _render_history(
         job.title,
@@ -161,4 +177,20 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
         + (f"<section><h2>Triagem e seleção</h2>{selection}</section>" if selection else "")
         + f"<section><h2>Currículo</h2>{resume}</section>"
         + f"<section><h2>Resultado da candidatura</h2>{outcome}</section>",
+    )
+
+
+@router.get("/historico/vaga/curriculo", response_class=Response, include_in_schema=False)
+def download_checked_resume(request: Request, source: JobSource, external_id: str) -> Response:
+    job = read_job_history(request.app.state.database_url, source, external_id)
+    if job is None or not job.checked_resume_claims:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Currículo conferido não encontrado para a vaga.")
+
+    return Response(
+        render_resume_pdf(job.checked_resume_claims),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="curriculo-{job.resume_version_id}.pdf"',
+            "Cache-Control": "no-store",
+        },
     )

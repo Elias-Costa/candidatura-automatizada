@@ -684,7 +684,7 @@ def test_panel_reconstructs_each_application_after_restart(
         ).status_code == 404
 
         assert f"<dt>Fonte</dt><dd>{JobSource.LINKEDIN_JOBS}</dd>" in sent.text
-        assert f"<dt>Link do anúncio</dt><dd>{escape(listing.link)}</dd>" in sent.text
+        assert f'<a href="{escape(listing.link)}">Abrir anúncio</a>' in sent.text
         assert f"<dt>Motivo da seleção</dt><dd>{assessment.return_value.reason}</dd>" in sent.text
         assert f"<dt>Versão vinculada à tentativa</dt><dd>{sent_attempt[1]}</dd>" in sent.text
         assert f"<li>{claims[0]}</li>" in sent.text

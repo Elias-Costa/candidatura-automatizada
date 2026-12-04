@@ -1,3 +1,5 @@
+import re
+
 import psycopg
 from psycopg.rows import dict_row
 from pydantic import BaseModel
@@ -8,6 +10,10 @@ class ReviewJob(BaseModel):
     company: str
     link: str
     triage_reason: str
+
+
+def is_openable_job_link(link: str) -> bool:
+    return link.lower().startswith(("https://", "http://")) or bool(re.fullmatch(r"/(?!/)[^\s\\]+", link))
 
 
 def read_review_jobs(database_url: str) -> list[ReviewJob]:

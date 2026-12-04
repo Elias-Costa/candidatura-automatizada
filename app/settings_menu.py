@@ -1,5 +1,4 @@
 import json
-import re
 from datetime import time
 from html import escape
 from pathlib import Path
@@ -9,7 +8,7 @@ from fastapi import APIRouter, Request, Response, status
 from fastapi.responses import HTMLResponse
 
 from app.collection_schedule import read_last_daily_collection
-from app.review_queue import read_review_jobs
+from app.review_queue import is_openable_job_link, read_review_jobs
 from app.settings import JobSource, Settings, read_settings, write_settings
 
 router = APIRouter()
@@ -62,9 +61,7 @@ def settings_menu(request: Request) -> HTMLResponse:
     review_items = []
     for job in read_review_jobs(database_url):
         title = escape(job.title)
-        if job.link.lower().startswith(("https://", "http://")) or re.fullmatch(
-            r"/(?!/)[^\s\\]+", job.link
-        ):
+        if is_openable_job_link(job.link):
             title = f'<a href="{escape(job.link)}">{title}</a>'
         review_items.append(
             f"<li><h3>{title}</h3><p>{escape(job.company)}</p>"

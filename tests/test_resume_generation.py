@@ -1,5 +1,8 @@
 import json
+import re
 import subprocess
+from html import unescape
+from io import BytesIO
 from pathlib import Path
 
 import psycopg
@@ -7,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
+from pypdf import PdfReader
 
 from app import codex_cli, profile_screening
 from app.collection import SourceJob
@@ -128,6 +132,23 @@ def fetch_version(client: TestClient, source: JobSource, external_id: str):
     return client.get("/api/curriculos", params={"source": source, "external_id": external_id})
 
 
+def assert_manual_application_download(client: TestClient, source: JobSource, version: dict) -> None:
+    job = JOBS[source]
+    detail = client.get("/historico/vaga", params={"source": source, "external_id": job.external_id})
+    assert detail.status_code == 200
+    assert f'<a href="{job.link}">Abrir anúncio</a>' in detail.text
+    assert "<dt>Situação</dt><dd>Sem tentativa de envio</dd>" in detail.text
+    [href] = re.findall(r'<a href="([^"]+)">Baixar currículo conferido \(PDF\)</a>', detail.text)
+    download = client.get(unescape(href))
+    assert download.status_code == 200
+    assert download.headers["content-type"] == "application/pdf"
+    assert download.headers["content-disposition"] == f'attachment; filename="curriculo-{version["version_id"]}.pdf"'
+    assert download.headers["cache-control"] == "no-store"
+    pdf = PdfReader(BytesIO(download.content))
+    [page] = pdf.pages
+    assert page.extract_text().splitlines() == ["Currículo", CLAIMS[job.title]["text"]]
+
+
 def test_resumes_stay_linked_to_their_jobs_and_evidence_after_restart(
     empty_database, monkeypatch, simulated_cli,
 ):
@@ -152,6 +173,7 @@ def test_resumes_stay_linked_to_their_jobs_and_evidence_after_restart(
             assert versions[source]["external_id"] == job["external_id"]
             assert versions[source]["claims"] == [CLAIMS[JOBS[source].title]]
             assert versions[source]["fidelity_checked"] is True
+            assert_manual_application_download(client, source, versions[source])
 
     assert len(versions) == 2
     assert versions[JobSource.PROGRAMATHOR]["version_id"] != versions[JobSource.GUPY]["version_id"]
@@ -161,6 +183,7 @@ def test_resumes_stay_linked_to_their_jobs_and_evidence_after_restart(
         assert client.post("/api/coletas").status_code == 200
         for source, version in versions.items():
             assert fetch_version(client, source, version["external_id"]).json() == version
+            assert_manual_application_download(client, source, version)
     assert draft_calls == [API_JOB.title, MIGRATION_JOB.title]
     assert review_calls == [
         ((CLAIMS[API_JOB.title]["text"], API_EXCERPT),),
@@ -328,10 +351,13 @@ def test_existing_resume_keeps_its_id_and_requires_review(
     reviews[pairs] = [{"number": 1, "faithful": faithful}]
     readers = {JobSource.GUPY: lambda: [MIGRATION_JOB]}
     claims = [{"text": claim, "evidence": MIGRATION_EXCERPT}]
+    params = {"source": JobSource.GUPY, "external_id": MIGRATION_JOB.external_id}
+    download_path = "/historico/vaga/curriculo"
 
     with TestClient(create_app(source_readers=readers)) as client:
         configure_sources(client, *readers)
         assert client.post("/api/coletas").status_code == 200
+        assert client.get(download_path, params=params).status_code == 404
 
     with psycopg.connect(empty_database) as connection:
         connection.execute("ALTER TABLE candidatura.resume_versions DROP COLUMN fidelity_checked")
@@ -361,11 +387,14 @@ def test_existing_resume_keeps_its_id_and_requires_review(
         assert before["version_id"] == str(version_id)
         assert before["claims"] == claims
         assert before["fidelity_checked"] is False
+        assert "Baixar currículo conferido" not in client.get("/historico/vaga", params=params).text
+        assert client.get(download_path, params=params).status_code == 404
         response = client.post("/api/coletas")
         assert response.status_code == (200 if faithful else 502), response.text
 
     with TestClient(create_app()) as client:
         after = fetch_version(client, JobSource.GUPY, MIGRATION_JOB.external_id).json()
         assert after == {**before, "fidelity_checked": faithful}
+        assert client.get(download_path, params=params).status_code == (200 if faithful else 404)
     assert draft_calls == []
     assert review_calls == [pairs]

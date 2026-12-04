@@ -124,6 +124,8 @@ Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest 
 
 Abra **Histórico de vagas** no painel e clique no cargo para consultar a origem, os motivos registrados na triagem e o resultado da candidatura. Quando houver tentativa de envio, a página mostra a versão do currículo vinculada a ela, o identificador da tentativa e o comprovante recebido do portal, se disponível. A página recupera os mesmos dados ao reiniciar a aplicação.
 
+Para uma candidatura manual, use **Abrir anúncio** e **Baixar currículo conferido (PDF)** na página da vaga. O PDF reúne as afirmações da versão conferida daquela vaga. Anexe o arquivo e conclua o envio no portal.
+
 Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py -k panel_reconstructs`. O cenário gera uma candidatura confirmada, uma vaga aguardando análise por pedido de CPF e uma tentativa sem confirmação. O teste percorre os links do painel depois de reiniciar a aplicação e confere o histórico e os envios recebidos pelo portal simulado após uma nova coleta.
 
 ### Agendar a varredura diária
