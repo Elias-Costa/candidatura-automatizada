@@ -22,6 +22,25 @@ def initialize_database(database_url: str) -> None:
             ON CONFLICT (version) DO NOTHING
             """
         )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 2"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                CREATE TABLE candidatura.settings (
+                    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                    enabled_sources text[] NOT NULL DEFAULT '{}',
+                    blocked_data text[] NOT NULL DEFAULT '{RG,CPF}',
+                    authorized_destinations text[] NOT NULL DEFAULT '{}',
+                    requirements text[] NOT NULL DEFAULT '{}',
+                    preferences text[] NOT NULL DEFAULT '{}'
+                )
+                """
+            )
+            connection.execute("INSERT INTO candidatura.settings DEFAULT VALUES")
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (2)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

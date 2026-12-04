@@ -4,7 +4,7 @@ Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatí
 
 ## Estado do projeto
 
-O backend FastAPI já pode ser executado localmente. Na inicialização, ele prepara o esquema do PostgreSQL e expõe `GET /health`, que consulta a versão registrada no banco. O teste de integração cobre a inicialização em um banco vazio e a preservação dessa versão ao reiniciar a aplicação.
+O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL e oferece um menu para editar as configurações. A rota `GET /health` consulta a versão registrada no banco.
 
 A coleta de vagas, a triagem, a geração de currículos, o painel de análise, o agendamento e o envio de candidaturas estão no roteiro de implementação.
 
@@ -42,10 +42,16 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":1}
+{"status":"ok","schema_version":2}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
+
+### Configurar pelo menu
+
+Abra [Configurações](http://127.0.0.1:8000/) com a aplicação em execução. Em uma instalação nova, as 12 fontes de busca começam desmarcadas, RG e CPF já constam em **Dados bloqueados** e as demais listas começam vazias.
+
+Marque as fontes que deseja consultar e informe um item por linha nos campos de texto. Use **Salvar configurações** para gravar as escolhas. O menu recupera os valores após reiniciar a aplicação. A seleção das fontes de busca e a lista de destinos autorizados para envio são independentes.
 
 ## Teste de integração
 
@@ -58,7 +64,7 @@ $env:TEST_DATABASE_URL = 'postgresql://postgres@127.0.0.1:55432/postgres'
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-O teste verifica o retorno de `/health` e confirma que a segunda inicialização preserva o registro da primeira, inclusive a data em que o esquema foi aplicado. A suíte atual usa apenas a aplicação e o banco locais.
+A suíte verifica a inicialização em banco vazio, a atualização de um banco na versão 1 e a preservação das configurações após reiniciar. Os testes usam apenas a aplicação e o banco locais.
 
 Ao terminar, encerre o Uvicorn com `Ctrl+C`. Se tiver iniciado a instância isolada, execute `pg_ctl -D $dados -m fast -w stop` no terminal em que definiu `$dados`.
 
@@ -86,8 +92,8 @@ Os critérios de seleção para o perfil real e o tratamento de perguntas obriga
 | Componente | Papel no projeto |
 | --- | --- |
 | Python, FastAPI e Uvicorn | Executam a API local. |
-| PostgreSQL e Psycopg | Inicializam e consultam o esquema atual. O banco também armazenará configurações, vagas, currículos e histórico. |
-| pytest | Verifica a inicialização e o reinício com PostgreSQL local. |
+| PostgreSQL e Psycopg | Inicializam o esquema e armazenam as configurações. O banco também armazenará vagas, currículos e histórico. |
+| pytest | Verifica a inicialização, a atualização do esquema e a persistência das configurações com PostgreSQL local. |
 | LangGraph e Pydantic | Coordenarão as etapas do fluxo e validarão a estrutura dos dados. |
 | Codex CLI | Executará as tarefas de triagem e personalização com login pelo ChatGPT e uso restrito à franquia incluída na assinatura. |
 

@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 
 from app.database import initialize_database, read_schema_version
+from app.settings_menu import router as settings_menu
 
 
 @asynccontextmanager
@@ -41,6 +42,7 @@ def health(request: Request) -> dict[str, str | int]:
 def create_app() -> FastAPI:
     app = FastAPI(title="Candidatura automatizada", lifespan=lifespan)
     app.add_api_route("/health", health, methods=["GET"])
+    app.include_router(settings_menu)
     return app
 
 

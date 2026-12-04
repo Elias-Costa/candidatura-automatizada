@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Configurações · Candidatura automatizada</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #f3f5f8;
+      color: #172033;
+      font-family: system-ui, sans-serif;
+      line-height: 1.5;
+    }
+    header {
+      background: #fff;
+      border-bottom: 1px solid #d6dce5;
+      color: #293750;
+      font-weight: 700;
+      padding: 1rem max(1.25rem, calc((100vw - 62rem) / 2));
+    }
+    main { max-width: 64.5rem; margin: auto; padding: 2rem 1.25rem 3rem; }
+    h1 { margin: 0 0 1.25rem; font-size: 2rem; }
+    .settings { display: grid; grid-template-columns: minmax(13rem, 1fr) 2fr; gap: 1rem; }
+    fieldset, .lists {
+      min-width: 0;
+      margin: 0;
+      padding: 1.25rem;
+      border: 1px solid #d6dce5;
+      border-radius: 0.75rem;
+      background: #fff;
+    }
+    legend, label { font-weight: 600; }
+    fieldset label { display: flex; align-items: center; gap: 0.5rem; min-height: 2rem; font-weight: 400; }
+    input[type="checkbox"] { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: #244cbc; }
+    .lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    .lists p { grid-column: 1 / -1; margin: 0; color: #4b586d; }
+    textarea {
+      display: block;
+      width: 100%;
+      min-height: 6rem;
+      margin-top: 0.35rem;
+      padding: 0.6rem;
+      border: 1px solid #8592a7;
+      border-radius: 0.35rem;
+      color: inherit;
+      font: inherit;
+      resize: vertical;
+    }
+    .actions { display: flex; align-items: center; gap: 1rem; margin-top: 1.25rem; }
+    button {
+      padding: 0.65rem 1.1rem;
+      border: 0;
+      border-radius: 0.35rem;
+      background: #244cbc;
+      color: #fff;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.65; cursor: wait; }
+    #save-status { margin: 0; }
+    @media (max-width: 42rem) {
+      .settings, .lists { grid-template-columns: 1fr; }
+      .actions { flex-wrap: wrap; }
+    }
+  </style>
+</head>
+<body>
+  <header>Candidatura automatizada</header>
+  <main>
+    <h1>Configurações</h1>
+    <form id="settings-form" method="post">
+      <div class="settings">
+        <fieldset>
+          <legend>Fontes de busca</legend>
+          $source_options
+        </fieldset>
+        <div class="lists">
+          <p>Digite um item por linha.</p>
+          <label>Dados bloqueados
+            <textarea name="blocked_data">$blocked_data</textarea>
+          </label>
+          <label>Destinos autorizados para envio
+            <textarea name="authorized_destinations">$authorized_destinations</textarea>
+          </label>
+          <label>Condições obrigatórias
+            <textarea name="requirements">$requirements</textarea>
+          </label>
+          <label>Preferências de classificação
+            <textarea name="preferences">$preferences</textarea>
+          </label>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="submit">Salvar configurações</button>
+        <p id="save-status" role="status"></p>
+      </div>
+    </form>
+  </main>
+  <script>
+    const form = document.querySelector("#settings-form");
+    const button = form.querySelector("button");
+    const saveStatus = document.querySelector("#save-status");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const fields = new FormData(form);
+      const settings = { enabled_sources: fields.getAll("enabled_sources") };
+      for (const name of ["blocked_data", "authorized_destinations", "requirements", "preferences"]) {
+        settings[name] = fields.get(name).split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
+      }
+
+      button.disabled = true;
+      saveStatus.textContent = "Salvando…";
+      try {
+        const response = await fetch("/api/configuracoes", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(settings),
+        });
+        if (!response.ok) throw new Error();
+        saveStatus.textContent = "Configurações salvas.";
+      } catch {
+        saveStatus.textContent = "Falha ao salvar as configurações. Tente novamente.";
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
