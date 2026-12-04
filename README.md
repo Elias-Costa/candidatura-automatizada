@@ -6,7 +6,7 @@ Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatí
 
 O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL e oferece um painel para editar as configurações, iniciar uma busca manual e consultar as vagas aguardando análise. A fonte simulada permite demonstrar a coleta e a triagem de dados bloqueados. A rota `GET /health` consulta a versão registrada no banco.
 
-A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo gera um currículo e confere suas afirmações antes de gravar a versão. A integração com fontes reais, o agendamento e o envio de candidaturas estão no roteiro de implementação.
+A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo gera um currículo e confere suas afirmações antes de gravar a versão. O fluxo pode verificar os destinos da candidatura após a conferência. A integração com fontes reais, o agendamento e o envio de candidaturas estão no roteiro de implementação.
 
 ## Executar localmente no Windows
 
@@ -42,7 +42,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":9}
+{"status":"ok","schema_version":10}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -99,6 +99,14 @@ Substitua `Programathor` e `id-da-vaga-selecionada` pelos valores da vaga seleci
 ### Retomar um currículo após o limite de uso
 
 Se o CLI informar que atingiu o limite de uso durante a geração ou a conferência, a coleta retorna HTTP 503. O primeiro registro da pausa fica em `candidatura.jobs.resume_usage_paused_at`. Quando a franquia voltar, clique em **Buscar vagas** ou chame `POST /api/coletas`. Ao reencontrar a vaga, o fluxo aplica as verificações habituais e, se ela for selecionada, volta à personalização. A versão conferida encerra a pendência e o horário da pausa permanece no histórico.
+
+### Conferir os destinos da candidatura
+
+Em **Destinos autorizados para envio**, informe uma URL HTTP ou HTTPS por linha. A autorização vale para a origem da URL. Uma entrada como `https://carreiras.empresa.example` cobre os caminhos desse host na porta padrão do HTTPS. Outro protocolo, subdomínio ou porta precisa de uma autorização própria.
+
+Para ativar a conferência em um ambiente simulado, configure `create_app` com `application_redirect_reader=read_http_redirect`, de `app.application_navigation`. Depois de conferir o currículo, o fluxo abre o anúncio com GET e consulta a lista persistida antes de abrir cada redirecionamento. Quando uma origem fica fora da lista, **Vagas para analisar** mostra a origem recusada e o link do anúncio. A pendência permanece após reiniciar e reencontrar a vaga.
+
+Execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py` com o banco de teste para reproduzir a navegação em portais locais.
 
 ## Teste de integração
 

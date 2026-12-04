@@ -15,11 +15,13 @@ def read_review_jobs(database_url: str) -> list[ReviewJob]:
         rows = connection.execute(
             """
             SELECT jobs.title, jobs.company, jobs.link,
-                   CASE WHEN jobs.triage_status = 'awaiting_review' THEN jobs.triage_reason
-                        ELSE assessment.reason END AS triage_reason
+                   COALESCE(jobs.application_review_reason,
+                       CASE WHEN jobs.triage_status = 'awaiting_review' THEN jobs.triage_reason
+                            ELSE assessment.reason END) AS triage_reason
             FROM candidatura.jobs AS jobs
             LEFT JOIN candidatura.profile_assessments AS assessment USING (source, external_id)
             WHERE jobs.triage_status = 'awaiting_review' OR assessment.decision = 'awaiting_review'
+               OR jobs.application_review_reason IS NOT NULL
             ORDER BY jobs.collected_at DESC, jobs.source, jobs.external_id
             """
         ).fetchall()

@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 
+from app.application_navigation import ApplicationNavigationError, ApplicationRedirectReader
 from app.codex_cli import CodexCliError, CodexUsageLimitError
 from app.collection import CollectionResult, SourceReader, collect_jobs
 from app.database import initialize_database, read_schema_version
@@ -51,10 +52,11 @@ def run_collection(request: Request) -> CollectionResult:
             request.app.state.database_url,
             request.app.state.source_readers,
             profile_screening=request.app.state.profile_screening,
+            application_redirect_reader=request.app.state.application_redirect_reader,
         )
     except CodexUsageLimitError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
-    except CodexCliError as error:
+    except (CodexCliError, ApplicationNavigationError) as error:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
 
 
@@ -74,10 +76,12 @@ def create_app(
     *,
     source_readers: Mapping[JobSource, SourceReader] | None = None,
     profile_screening: ProfileScreening | None = None,
+    application_redirect_reader: ApplicationRedirectReader | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Candidatura automatizada", lifespan=lifespan)
     app.state.source_readers = dict(source_readers or {})
     app.state.profile_screening = profile_screening
+    app.state.application_redirect_reader = application_redirect_reader
     app.add_api_route("/health", health, methods=["GET"])
     app.add_api_route("/api/coletas", run_collection, methods=["POST"])
     app.add_api_route("/api/curriculos", get_resume_version, methods=["GET"])

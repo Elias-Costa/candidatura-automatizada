@@ -154,6 +154,15 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (9)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 10"
+        ).fetchone() is None:
+            connection.execute(
+                "ALTER TABLE candidatura.jobs ADD COLUMN application_review_reason text"
+            )
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (10)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

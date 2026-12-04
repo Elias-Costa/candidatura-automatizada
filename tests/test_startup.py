@@ -20,9 +20,9 @@ def test_startup_initializes_empty_database_and_preserves_version_on_restart(
         with TestClient(create_app()) as client:
             first_health = client.get("/health")
         assert first_health.status_code == 200
-        assert first_health.json() == {"status": "ok", "schema_version": 9}
+        assert first_health.json() == {"status": "ok", "schema_version": 10}
         first_migrations = connection.execute(migration_query).fetchall()
-        assert [version for version, _ in first_migrations] == list(range(1, 10))
+        assert [version for version, _ in first_migrations] == list(range(1, 11))
 
         with TestClient(create_app()) as client:
             second_health = client.get("/health")
@@ -50,7 +50,7 @@ def test_startup_adds_settings_to_an_existing_version_one_database(
         ).fetchone()
 
         with TestClient(create_app()) as client:
-            assert client.get("/health").json() == {"status": "ok", "schema_version": 9}
+            assert client.get("/health").json() == {"status": "ok", "schema_version": 10}
             assert 'name="blocked_data">RG\nCPF</textarea>' in client.get("/").text
 
         assert connection.execute(
@@ -79,7 +79,7 @@ def test_startup_adds_job_storage_to_version_two_and_preserves_settings(
         original_settings = connection.execute("SELECT * FROM candidatura.settings").fetchone()
 
         with TestClient(create_app()) as client:
-            assert client.get("/health").json() == {"status": "ok", "schema_version": 9}
+            assert client.get("/health").json() == {"status": "ok", "schema_version": 10}
 
         saved_settings = connection.execute("SELECT * FROM candidatura.settings").fetchone()
         assert saved_settings == original_settings

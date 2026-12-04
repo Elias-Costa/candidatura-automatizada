@@ -8,6 +8,7 @@ from langgraph.runtime import Runtime
 from psycopg.rows import dict_row
 from pydantic import BaseModel
 
+from app.application_navigation import ApplicationRedirectReader, check_application_destination
 from app.profile_screening import ProfileScreening, assess_profile
 from app.resume_generation import generate_resume
 from app.settings import JobSource, read_settings
@@ -41,6 +42,7 @@ class CollectionContext(TypedDict):
     database_url: str
     source_readers: Mapping[JobSource, SourceReader]
     profile_screening: ProfileScreening | None
+    application_redirect_reader: ApplicationRedirectReader | None
 
 
 class CollectionState(TypedDict, total=False):
@@ -122,6 +124,7 @@ def _triage_and_store(
                         triage_reason = %(triage_reason)s
                     WHERE source = %(source)s AND external_id = %(external_id)s
                       AND triage_status IN ('pending', 'ready_for_screening', 'discarded')
+                      AND jobs.application_review_reason IS NULL
                       AND NOT EXISTS (
                           SELECT 1 FROM candidatura.profile_assessments AS assessment
                           WHERE assessment.source = jobs.source AND assessment.external_id = jobs.external_id
@@ -163,6 +166,7 @@ def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]
                 FROM candidatura.jobs
                 WHERE source = %(source)s AND external_id = %(external_id)s
                   AND triage_status = 'ready_for_screening'
+                  AND application_review_reason IS NULL
                 FOR UPDATE
                 ON CONFLICT (source, external_id) DO UPDATE
                 SET decision = EXCLUDED.decision, reason = EXCLUDED.reason, evidence = EXCLUDED.evidence
@@ -183,16 +187,30 @@ def _generate_resumes(state: CollectionState, runtime: Runtime[CollectionContext
     return {}
 
 
+def _check_application_destinations(
+    state: CollectionState, runtime: Runtime[CollectionContext]
+) -> CollectionState:
+    read_redirect = runtime.context["application_redirect_reader"]
+    if read_redirect is not None:
+        for job in state["selected_jobs"]:
+            check_application_destination(
+                runtime.context["database_url"], job.source, job.external_id, read_redirect
+            )
+    return {}
+
+
 builder = StateGraph(CollectionState, context_schema=CollectionContext)
 builder.add_node("collect", _read_sources)
 builder.add_node("triage", _triage_and_store)
 builder.add_node("profile_screening", _screen_profiles)
 builder.add_node("resume_generation", _generate_resumes)
+builder.add_node("application_destination", _check_application_destinations)
 builder.add_edge(START, "collect")
 builder.add_edge("collect", "triage")
 builder.add_edge("triage", "profile_screening")
 builder.add_edge("profile_screening", "resume_generation")
-builder.add_edge("resume_generation", END)
+builder.add_edge("resume_generation", "application_destination")
+builder.add_edge("application_destination", END)
 collection_graph = builder.compile()
 
 
@@ -201,6 +219,7 @@ def collect_jobs(
     source_readers: Mapping[JobSource, SourceReader],
     *,
     profile_screening: ProfileScreening | None = None,
+    application_redirect_reader: ApplicationRedirectReader | None = None,
 ) -> CollectionResult:
     state = collection_graph.invoke(
         {},
@@ -208,6 +227,7 @@ def collect_jobs(
             "database_url": database_url,
             "source_readers": source_readers,
             "profile_screening": profile_screening,
+            "application_redirect_reader": application_redirect_reader,
         },
     )
     return CollectionResult(
