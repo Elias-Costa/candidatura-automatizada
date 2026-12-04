@@ -115,6 +115,24 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (6)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 7"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                CREATE TABLE candidatura.resume_versions (
+                    version_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                    source text NOT NULL,
+                    external_id text NOT NULL,
+                    claims jsonb NOT NULL,
+                    UNIQUE (source, external_id),
+                    FOREIGN KEY (source, external_id) REFERENCES candidatura.jobs (source, external_id)
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (7)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

@@ -94,6 +94,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
     [listing] = read_simulated_programathor()
     readers = {JobSource.PROGRAMATHOR: read_simulated_programathor}
     with psycopg.connect(empty_database) as connection:
+        connection.execute("DROP TABLE candidatura.resume_versions")
         connection.execute("DROP TABLE candidatura.profile_assessments")
         connection.execute(
             """
@@ -113,7 +114,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         ).fetchone()
 
     with TestClient(create_app(source_readers=readers)) as client:
-        assert client.get("/health").json()["schema_version"] == 6
+        assert client.get("/health").json()["schema_version"] == 7
         response = client.post("/api/coletas")
         assert response.status_code == 200
         assert response.json()["new_jobs"] == []

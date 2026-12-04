@@ -11,6 +11,7 @@ from app.codex_cli import CodexCliError
 from app.collection import CollectionResult, SourceReader, collect_jobs
 from app.database import initialize_database, read_schema_version
 from app.profile_screening import ProfileScreening
+from app.resume_generation import ResumeVersion, read_resume_version
 from app.settings import JobSource
 from app.settings_menu import router as settings_menu
 
@@ -60,6 +61,13 @@ def collect_from_panel(request: Request) -> RedirectResponse:
     return RedirectResponse("/#vagas-para-analisar", status_code=status.HTTP_303_SEE_OTHER)
 
 
+def get_resume_version(request: Request, source: JobSource, external_id: str) -> ResumeVersion:
+    version = read_resume_version(request.app.state.database_url, source, external_id)
+    if version is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Versão do currículo não encontrada.")
+    return version
+
+
 def create_app(
     *,
     source_readers: Mapping[JobSource, SourceReader] | None = None,
@@ -70,6 +78,7 @@ def create_app(
     app.state.profile_screening = profile_screening
     app.add_api_route("/health", health, methods=["GET"])
     app.add_api_route("/api/coletas", run_collection, methods=["POST"])
+    app.add_api_route("/api/curriculos", get_resume_version, methods=["GET"])
     app.add_api_route("/coletas", collect_from_panel, methods=["POST"], include_in_schema=False)
     app.include_router(settings_menu)
     return app

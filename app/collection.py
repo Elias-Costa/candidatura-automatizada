@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel
 
 from app.profile_screening import ProfileScreening, assess_profile
+from app.resume_generation import generate_resume
 from app.settings import JobSource, read_settings
 from app.triage import WorkMode, has_remote_work_criterion, screen_job
 
@@ -50,6 +51,7 @@ class CollectionState(TypedDict, total=False):
     queried_sources: list[JobSource]
     new_jobs: list[CollectedJob]
     eligible_jobs: list[CollectedJob]
+    selected_jobs: list[CollectedJob]
 
 
 def _read_sources(_state: CollectionState, runtime: Runtime[CollectionContext]) -> CollectionState:
@@ -145,13 +147,14 @@ def _triage_and_store(
 def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]) -> CollectionState:
     screening = runtime.context["profile_screening"]
     if screening is None:
-        return {}
+        return {"selected_jobs": []}
 
+    selected_jobs = []
     for job in state["eligible_jobs"]:
         assessment = assess_profile(job, screening)
         with psycopg.connect(runtime.context["database_url"], connect_timeout=5) as connection:
             # Confere a elegibilidade atual, pois outra coleta pode ocorrer durante a chamada ao CLI.
-            connection.execute(
+            result = connection.execute(
                 """
                 INSERT INTO candidatura.profile_assessments AS stored (
                     source, external_id, decision, reason, evidence
@@ -167,6 +170,16 @@ def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]
                 """,
                 {"source": job.source.value, "external_id": job.external_id, **assessment.model_dump()},
             )
+            if result.rowcount == 1 and assessment.decision == "selected":
+                selected_jobs.append(job)
+    return {"selected_jobs": selected_jobs}
+
+
+def _generate_resumes(state: CollectionState, runtime: Runtime[CollectionContext]) -> CollectionState:
+    screening = runtime.context["profile_screening"]
+    if screening is not None:
+        for job in state["selected_jobs"]:
+            generate_resume(runtime.context["database_url"], job, screening.evidence)
     return {}
 
 
@@ -174,10 +187,12 @@ builder = StateGraph(CollectionState, context_schema=CollectionContext)
 builder.add_node("collect", _read_sources)
 builder.add_node("triage", _triage_and_store)
 builder.add_node("profile_screening", _screen_profiles)
+builder.add_node("resume_generation", _generate_resumes)
 builder.add_edge(START, "collect")
 builder.add_edge("collect", "triage")
 builder.add_edge("triage", "profile_screening")
-builder.add_edge("profile_screening", END)
+builder.add_edge("profile_screening", "resume_generation")
+builder.add_edge("resume_generation", END)
 collection_graph = builder.compile()
 
 

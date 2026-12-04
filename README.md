@@ -6,7 +6,7 @@ Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatí
 
 O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL e oferece um painel para editar as configurações, iniciar uma busca manual e consultar as vagas aguardando análise. A fonte simulada permite demonstrar a coleta e a triagem de dados bloqueados. A rota `GET /health` consulta a versão registrada no banco.
 
-A triagem por aderência está disponível com perfil e condição de seleção configurados. A integração com fontes reais, a geração de currículos, o agendamento e o envio de candidaturas estão no roteiro de implementação.
+A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo prepara uma versão do currículo para conferência. A integração com fontes reais, a conferência automatizada, o agendamento e o envio de candidaturas estão no roteiro de implementação.
 
 ## Executar localmente no Windows
 
@@ -42,7 +42,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":6}
+{"status":"ok","schema_version":7}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -80,6 +80,21 @@ Para filtrar por modalidade, coloque `Trabalho remoto` em **Condições obrigat�
 A aplicação ativa a avaliação quando `create_app` recebe `profile_screening=ProfileScreening(selection_condition=..., evidence=(...))`. `selection_condition` recebe a condição aprovada pelo mantenedor e `evidence` recebe os trechos dos currículos ou do portfólio usados na avaliação. As vagas elegíveis chegam ao CLI com essa configuração. A decisão, o motivo e os trechos citados ficam em `candidatura.profile_assessments`, associados à vaga por `source` e `external_id`. Vagas encaminhadas para análise aparecem no painel e preservam a pendência nas próximas buscas.
 
 Com o banco de teste configurado como descrito abaixo, execute `.\.venv\Scripts\python.exe -m pytest tests/test_profile_screening.py`. Os testes percorrem a aplicação com vagas, perfil e respostas fictícios, incluindo a exclusão do regime híbrido antes do CLI.
+
+### Consultar a versão do currículo
+
+Depois de salvar uma decisão de seleção, o fluxo usa o Codex CLI para gerar afirmações a partir da descrição da vaga e dos trechos em `ProfileScreening.evidence`. Cada afirmação deve citar um desses trechos. Se a resposta estiver fora do esquema ou citar um trecho ausente, a API devolve HTTP 502 e a vaga fica sem versão gravada. Uma nova coleta pode tentar a geração novamente.
+
+Use `source` e `external_id` da vaga para consultar a versão. A API retorna o identificador `version_id` e uma lista de afirmações `claims`, cada uma com o texto gerado `text` e o trecho original `evidence`. A versão fica salva no PostgreSQL e é preservada numa nova coleta. A conferência semântica das afirmações está prevista para a etapa 10.
+
+```powershell
+$origem = [uri]::EscapeDataString('Programathor')
+$idExterno = [uri]::EscapeDataString('id-da-vaga-selecionada')
+Invoke-RestMethod "http://127.0.0.1:8000/api/curriculos?source=$origem&external_id=$idExterno" |
+    ConvertTo-Json -Depth 4
+```
+
+Substitua `Programathor` e `id-da-vaga-selecionada` pelos valores da vaga selecionada. A API devolve HTTP 404 quando ela ainda está sem versão. Para reproduzir o cenário com material fictício e CLI simulado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_resume_generation.py`.
 
 ## Teste de integração
 
@@ -165,9 +180,9 @@ Os critérios de seleção para o perfil real e o tratamento de perguntas obriga
 | Componente | Papel no projeto |
 | --- | --- |
 | Python, FastAPI e Uvicorn | Executam a API local. |
-| PostgreSQL e Psycopg | Inicializam o esquema e armazenam configurações, vagas e resultados da triagem. O banco também armazenará currículos e histórico. |
+| PostgreSQL e Psycopg | Inicializam o esquema e armazenam configurações, vagas, resultados da triagem e versões dos currículos. |
 | pytest | Verifica a inicialização, as migrações, a persistência das configurações, a coleta e a triagem simulada com PostgreSQL local. |
-| LangGraph e Pydantic | Coordenam a coleta e a triagem e validam a estrutura dos dados. |
-| Codex CLI | O adaptador envia tarefas estruturadas com login pelo ChatGPT. A triagem por aderência usa o adaptador e a etapa de currículo prevê seu uso para personalização. |
+| LangGraph e Pydantic | Coordenam a coleta, a triagem e a geração de currículos e validam a estrutura dos dados. |
+| Codex CLI | O adaptador envia tarefas estruturadas para a triagem por aderência e a personalização do currículo, com login pelo ChatGPT. |
 
 O escopo detalhado, os critérios de aceite e a ordem das entregas são mantidos localmente em `docs/escopo.md`, `docs/requisitos.md` e `docs/roteiro-de-implementacao.md`.

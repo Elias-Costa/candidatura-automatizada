@@ -4,10 +4,11 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from app import profile_screening
+from app import profile_screening, resume_generation
 from app.collection import SourceJob
 from app.main import create_app
 from app.profile_screening import ProfileAssessment, ProfileScreening
+from app.resume_generation import ResumeClaim, ResumeDraft
 from app.settings import JobSource
 from app.triage import WorkMode
 
@@ -73,6 +74,17 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
         }), strict=True)
 
     monkeypatch.setattr(profile_screening, "run_codex", fake_cli)
+    generated = []
+
+    def fake_resume_cli(prompt: str, response_model: type[ResumeDraft]) -> ResumeDraft:
+        payload = json.loads(prompt.split("\n\n", 1)[1])
+        generated.append(payload["vaga"]["description"])
+        return response_model(claims=[ResumeClaim(
+            text="Desenvolveu APIs com Python.",
+            evidence=PROFILE_EXCERPT,
+        )])
+
+    monkeypatch.setattr(resume_generation, "run_codex", fake_resume_cli)
     expected = [
         (JobSource.PROGRAMATHOR, job.external_id, *decisions[job.description])
         for job in (generic_job, java_job, python_job)
@@ -86,6 +98,7 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
         assert client.put("/api/configuracoes", json=SETTINGS).status_code == 204
         assert client.post("/api/coletas").status_code == 200
         assert calls == [python_job.description, java_job.description, generic_job.description]
+        assert generated == [python_job.description]
         panel = client.get("/").text
         assert panel.count(generic_job.link) == 1
         assert decisions[generic_job.description][1] in panel
@@ -107,6 +120,7 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
         assert response.status_code == 303
         assert client.get("/").text == panel
         assert generic_job.description not in calls
+        assert generated == [python_job.description]
 
     with psycopg.connect(empty_database) as connection:
         assert connection.execute(assessments_query).fetchall() == expected
