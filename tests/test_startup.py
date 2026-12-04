@@ -20,9 +20,9 @@ def test_startup_initializes_empty_database_and_preserves_version_on_restart(
         with TestClient(create_app()) as client:
             first_health = client.get("/health")
         assert first_health.status_code == 200
-        assert first_health.json() == {"status": "ok", "schema_version": 5}
+        assert first_health.json() == {"status": "ok", "schema_version": 6}
         first_migrations = connection.execute(migration_query).fetchall()
-        assert [version for version, _ in first_migrations] == [1, 2, 3, 4, 5]
+        assert [version for version, _ in first_migrations] == [1, 2, 3, 4, 5, 6]
 
         with TestClient(create_app()) as client:
             second_health = client.get("/health")
@@ -50,7 +50,7 @@ def test_startup_adds_settings_to_an_existing_version_one_database(
         ).fetchone()
 
         with TestClient(create_app()) as client:
-            assert client.get("/health").json() == {"status": "ok", "schema_version": 5}
+            assert client.get("/health").json() == {"status": "ok", "schema_version": 6}
             assert 'name="blocked_data">RG\nCPF</textarea>' in client.get("/").text
 
         assert connection.execute(
@@ -65,7 +65,8 @@ def test_startup_adds_job_storage_to_version_two_and_preserves_settings(
     initialize_database(empty_database)
 
     with psycopg.connect(empty_database, autocommit=True) as connection:
-        # Reproduz o esquema da etapa 02 revertendo apenas a migração de vagas.
+        # Reproduz o esquema da etapa 02 preservando as configurações.
+        connection.execute("DROP TABLE candidatura.profile_assessments")
         connection.execute("DROP TABLE candidatura.jobs")
         connection.execute("DELETE FROM candidatura.schema_migrations WHERE version > 2")
         connection.execute(
@@ -77,7 +78,7 @@ def test_startup_adds_job_storage_to_version_two_and_preserves_settings(
         original_settings = connection.execute("SELECT * FROM candidatura.settings").fetchone()
 
         with TestClient(create_app()) as client:
-            assert client.get("/health").json() == {"status": "ok", "schema_version": 5}
+            assert client.get("/health").json() == {"status": "ok", "schema_version": 6}
 
         saved_settings = connection.execute("SELECT * FROM candidatura.settings").fetchone()
         assert saved_settings == original_settings

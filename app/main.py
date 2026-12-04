@@ -7,8 +7,10 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 
+from app.codex_cli import CodexCliError
 from app.collection import CollectionResult, SourceReader, collect_jobs
 from app.database import initialize_database, read_schema_version
+from app.profile_screening import ProfileScreening
 from app.settings import JobSource
 from app.settings_menu import router as settings_menu
 
@@ -43,7 +45,14 @@ def health(request: Request) -> dict[str, str | int]:
 
 
 def run_collection(request: Request) -> CollectionResult:
-    return collect_jobs(request.app.state.database_url, request.app.state.source_readers)
+    try:
+        return collect_jobs(
+            request.app.state.database_url,
+            request.app.state.source_readers,
+            profile_screening=request.app.state.profile_screening,
+        )
+    except CodexCliError as error:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
 
 
 def collect_from_panel(request: Request) -> RedirectResponse:
@@ -51,9 +60,14 @@ def collect_from_panel(request: Request) -> RedirectResponse:
     return RedirectResponse("/#vagas-para-analisar", status_code=status.HTTP_303_SEE_OTHER)
 
 
-def create_app(*, source_readers: Mapping[JobSource, SourceReader] | None = None) -> FastAPI:
+def create_app(
+    *,
+    source_readers: Mapping[JobSource, SourceReader] | None = None,
+    profile_screening: ProfileScreening | None = None,
+) -> FastAPI:
     app = FastAPI(title="Candidatura automatizada", lifespan=lifespan)
     app.state.source_readers = dict(source_readers or {})
+    app.state.profile_screening = profile_screening
     app.add_api_route("/health", health, methods=["GET"])
     app.add_api_route("/api/coletas", run_collection, methods=["POST"])
     app.add_api_route("/coletas", collect_from_panel, methods=["POST"], include_in_schema=False)

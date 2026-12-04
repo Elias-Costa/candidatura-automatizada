@@ -6,7 +6,7 @@ Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatí
 
 O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL e oferece um painel para editar as configurações, iniciar uma busca manual e consultar as vagas aguardando análise. A fonte simulada permite demonstrar a coleta e a triagem de dados bloqueados. A rota `GET /health` consulta a versão registrada no banco.
 
-A integração com fontes reais, a seleção por aderência, a geração de currículos, o agendamento e o envio de candidaturas estão no roteiro de implementação.
+A triagem por aderência está disponível com perfil e condição de seleção configurados. A integração com fontes reais, a geração de currículos, o agendamento e o envio de candidaturas estão no roteiro de implementação.
 
 ## Executar localmente no Windows
 
@@ -42,7 +42,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":5}
+{"status":"ok","schema_version":6}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -73,7 +73,13 @@ A resposta lista as fontes consultadas e as vagas recém-registradas. A simulaç
 
 O fluxo LangGraph também verifica pedidos explícitos no anúncio, como “informe o RG”, usando **Dados bloqueados** do menu. A vaga fictícia pede RG. Com a configuração inicial, o PostgreSQL grava `awaiting_review` e o motivo `Dados bloqueados solicitados no anúncio: RG` nas colunas `triage_status` e `triage_reason` de `candidatura.jobs`.
 
-Para filtrar por modalidade, coloque `Trabalho remoto` em **Condições obrigatórias**. Se a fonte informar regime híbrido ou presencial, a triagem descarta a vaga e grava o motivo. Se a fonte omitir a modalidade, a vaga vai para **Vagas para analisar**. Ao mover o critério para **Preferências de classificação** e buscar de novo, a API lista em `eligible_jobs` as vagas elegíveis da busca, com as remotas primeiro. Uma vaga descartada pela condição pode voltar a ser elegível na nova busca. A avaliação dos demais critérios de aderência segue no roteiro de implementação.
+Para filtrar por modalidade, coloque `Trabalho remoto` em **Condições obrigatórias**. Se a fonte informar regime híbrido ou presencial, a triagem descarta a vaga e grava o motivo. Se a fonte omitir a modalidade, a vaga vai para **Vagas para analisar**. Ao mover o critério para **Preferências de classificação** e buscar de novo, a API lista em `eligible_jobs` as vagas elegíveis para avaliação do perfil, com as remotas primeiro. Uma vaga descartada pela condição pode voltar a ser elegível na nova busca.
+
+### Avaliar a aderência ao perfil
+
+A aplicação ativa a avaliação quando `create_app` recebe `profile_screening=ProfileScreening(selection_condition=..., evidence=(...))`. `selection_condition` recebe a condição aprovada pelo mantenedor e `evidence` recebe os trechos dos currículos ou do portfólio usados na avaliação. As vagas elegíveis chegam ao CLI com essa configuração. A decisão, o motivo e os trechos citados ficam em `candidatura.profile_assessments`, associados à vaga por `source` e `external_id`. Vagas encaminhadas para análise aparecem no painel e preservam a pendência nas próximas buscas.
+
+Com o banco de teste configurado como descrito abaixo, execute `.\.venv\Scripts\python.exe -m pytest tests/test_profile_screening.py`. Os testes percorrem a aplicação com vagas, perfil e respostas fictícios, incluindo a exclusão do regime híbrido antes do CLI.
 
 ## Teste de integração
 
@@ -162,6 +168,6 @@ Os critérios de seleção para o perfil real e o tratamento de perguntas obriga
 | PostgreSQL e Psycopg | Inicializam o esquema e armazenam configurações, vagas e resultados da triagem. O banco também armazenará currículos e histórico. |
 | pytest | Verifica a inicialização, as migrações, a persistência das configurações, a coleta e a triagem simulada com PostgreSQL local. |
 | LangGraph e Pydantic | Coordenam a coleta e a triagem e validam a estrutura dos dados. |
-| Codex CLI | O adaptador envia tarefas estruturadas com login pelo ChatGPT. A triagem por aderência e a personalização usarão o adaptador nas próximas etapas. |
+| Codex CLI | O adaptador envia tarefas estruturadas com login pelo ChatGPT. A triagem por aderência usa o adaptador e a etapa de currículo prevê seu uso para personalização. |
 
 O escopo detalhado, os critérios de aceite e a ordem das entregas são mantidos localmente em `docs/escopo.md`, `docs/requisitos.md` e `docs/roteiro-de-implementacao.md`.

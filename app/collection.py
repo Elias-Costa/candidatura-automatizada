@@ -8,6 +8,7 @@ from langgraph.runtime import Runtime
 from psycopg.rows import dict_row
 from pydantic import BaseModel
 
+from app.profile_screening import ProfileScreening, assess_profile
 from app.settings import JobSource, read_settings
 from app.triage import WorkMode, has_remote_work_criterion, screen_job
 
@@ -38,6 +39,7 @@ class CollectionResult(BaseModel):
 class CollectionContext(TypedDict):
     database_url: str
     source_readers: Mapping[JobSource, SourceReader]
+    profile_screening: ProfileScreening | None
 
 
 class CollectionState(TypedDict, total=False):
@@ -113,11 +115,16 @@ def _triage_and_store(
             else:
                 row = connection.execute(
                     """
-                    UPDATE candidatura.jobs
+                    UPDATE candidatura.jobs AS jobs
                     SET work_mode = %(work_mode)s, triage_status = %(triage_status)s,
                         triage_reason = %(triage_reason)s
                     WHERE source = %(source)s AND external_id = %(external_id)s
                       AND triage_status IN ('pending', 'ready_for_screening', 'discarded')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM candidatura.profile_assessments AS assessment
+                          WHERE assessment.source = jobs.source AND assessment.external_id = jobs.external_id
+                            AND assessment.decision = 'awaiting_review'
+                      )
                     RETURNING *
                     """,
                     values,
@@ -135,20 +142,58 @@ def _triage_and_store(
     return {"new_jobs": new_jobs, "eligible_jobs": eligible_jobs}
 
 
+def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]) -> CollectionState:
+    screening = runtime.context["profile_screening"]
+    if screening is None:
+        return {}
+
+    for job in state["eligible_jobs"]:
+        assessment = assess_profile(job, screening)
+        with psycopg.connect(runtime.context["database_url"], connect_timeout=5) as connection:
+            # Confere a elegibilidade atual, pois outra coleta pode ocorrer durante a chamada ao CLI.
+            connection.execute(
+                """
+                INSERT INTO candidatura.profile_assessments AS stored (
+                    source, external_id, decision, reason, evidence
+                )
+                SELECT source, external_id, %(decision)s, %(reason)s, %(evidence)s
+                FROM candidatura.jobs
+                WHERE source = %(source)s AND external_id = %(external_id)s
+                  AND triage_status = 'ready_for_screening'
+                FOR UPDATE
+                ON CONFLICT (source, external_id) DO UPDATE
+                SET decision = EXCLUDED.decision, reason = EXCLUDED.reason, evidence = EXCLUDED.evidence
+                WHERE stored.decision <> 'awaiting_review'
+                """,
+                {"source": job.source.value, "external_id": job.external_id, **assessment.model_dump()},
+            )
+    return {}
+
+
 builder = StateGraph(CollectionState, context_schema=CollectionContext)
 builder.add_node("collect", _read_sources)
 builder.add_node("triage", _triage_and_store)
+builder.add_node("profile_screening", _screen_profiles)
 builder.add_edge(START, "collect")
 builder.add_edge("collect", "triage")
-builder.add_edge("triage", END)
+builder.add_edge("triage", "profile_screening")
+builder.add_edge("profile_screening", END)
 collection_graph = builder.compile()
 
 
 def collect_jobs(
-    database_url: str, source_readers: Mapping[JobSource, SourceReader]
+    database_url: str,
+    source_readers: Mapping[JobSource, SourceReader],
+    *,
+    profile_screening: ProfileScreening | None = None,
 ) -> CollectionResult:
     state = collection_graph.invoke(
-        {}, context={"database_url": database_url, "source_readers": source_readers}
+        {},
+        context={
+            "database_url": database_url,
+            "source_readers": source_readers,
+            "profile_screening": profile_screening,
+        },
     )
     return CollectionResult(
         queried_sources=state["queried_sources"],

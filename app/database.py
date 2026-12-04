@@ -96,6 +96,25 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (5)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 6"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                CREATE TABLE candidatura.profile_assessments (
+                    source text NOT NULL,
+                    external_id text NOT NULL,
+                    decision text NOT NULL CHECK (decision IN ('selected', 'discarded', 'awaiting_review')),
+                    reason text NOT NULL,
+                    evidence text[] NOT NULL,
+                    PRIMARY KEY (source, external_id),
+                    FOREIGN KEY (source, external_id) REFERENCES candidatura.jobs (source, external_id)
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (6)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:
