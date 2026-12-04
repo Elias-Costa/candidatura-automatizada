@@ -6,7 +6,7 @@ Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatí
 
 O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL e oferece um painel para editar as configurações, iniciar uma busca manual e consultar as vagas aguardando análise. A fonte simulada permite demonstrar a coleta e a triagem de dados bloqueados. A rota `GET /health` consulta a versão registrada no banco.
 
-A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo prepara uma versão do currículo para conferência. A integração com fontes reais, a conferência automatizada, o agendamento e o envio de candidaturas estão no roteiro de implementação.
+A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo gera um currículo e confere suas afirmações antes de gravar a versão. A integração com fontes reais, o agendamento e o envio de candidaturas estão no roteiro de implementação.
 
 ## Executar localmente no Windows
 
@@ -42,7 +42,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":7}
+{"status":"ok","schema_version":8}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -83,9 +83,9 @@ Com o banco de teste configurado como descrito abaixo, execute `.\.venv\Scripts\
 
 ### Consultar a versão do currículo
 
-Depois de salvar uma decisão de seleção, o fluxo usa o Codex CLI para gerar afirmações a partir da descrição da vaga e dos trechos em `ProfileScreening.evidence`. Cada afirmação deve citar um desses trechos. Se a resposta estiver fora do esquema ou citar um trecho ausente, a API devolve HTTP 502 e a vaga fica sem versão gravada. Uma nova coleta pode tentar a geração novamente.
+Depois de salvar uma decisão de seleção, o fluxo usa o Codex CLI para gerar afirmações a partir da descrição da vaga e dos trechos em `ProfileScreening.evidence`. Cada afirmação deve citar um desses trechos. Em uma segunda chamada, o CLI confere se o trecho sustenta toda a afirmação. O fluxo valida os pareceres e só grava uma nova versão se todas as afirmações passarem. Se alguma resposta for inválida ou alguma afirmação ficar sem respaldo, a API devolve HTTP 502 e uma nova coleta pode tentar a geração novamente.
 
-Use `source` e `external_id` da vaga para consultar a versão. A API retorna o identificador `version_id` e uma lista de afirmações `claims`, cada uma com o texto gerado `text` e o trecho original `evidence`. A versão fica salva no PostgreSQL e é preservada numa nova coleta. A conferência semântica das afirmações está prevista para a etapa 10.
+Use `source` e `external_id` da vaga para consultar a versão. A API retorna o identificador `version_id`, a lista de afirmações `claims` com o texto `text` e o trecho original `evidence`, e o campo `fidelity_checked`. O valor `true` indica que todas as afirmações passaram na conferência. Versões criadas antes da etapa 10 aparecem com `false` e passam pela conferência quando a vaga volta a ser selecionada. O resultado é gravado no PostgreSQL, preservando o identificador, o texto e o trecho de cada afirmação.
 
 ```powershell
 $origem = [uri]::EscapeDataString('Programathor')

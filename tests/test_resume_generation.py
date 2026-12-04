@@ -2,14 +2,16 @@ import json
 import subprocess
 from pathlib import Path
 
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 
 from app import codex_cli, profile_screening
 from app.collection import SourceJob
 from app.main import create_app
 from app.profile_screening import ProfileAssessment, ProfileScreening
-from app.resume_generation import ResumeDraft
+from app.resume_generation import ResumeDraft, ResumeReview
 from app.settings import JobSource
 
 
@@ -30,7 +32,7 @@ MIGRATION_JOB = SourceJob(
     external_id="simulada/1",
     title="Pessoa desenvolvedora para migração",
     company="Outra Empresa Fictícia",
-    description="Experiência com migração para PostgreSQL.",
+    description="Experiência com migração para PostgreSQL. Conhecimento de Redis é desejável.",
     link="https://vagas.example/migracao",
 )
 JOBS = {
@@ -44,6 +46,9 @@ CLAIMS = {
         "evidence": MIGRATION_EXCERPT,
     },
 }
+FAITHFUL_MIGRATION = CLAIMS[MIGRATION_JOB.title]["text"]
+LEADERSHIP_CLAIM = "Liderei a migração de relatórios para o PostgreSQL."
+AD_ONLY_SKILL_CLAIM = "Participei da migração de relatórios para o PostgreSQL e tenho experiência com Redis."
 
 
 @pytest.fixture
@@ -53,30 +58,45 @@ def simulated_cli(monkeypatch):
         excerpt = CLAIMS[inputs["vaga"]["title"]]["evidence"]
         return model(decision="selected", reason="O perfil documenta o requisito.", evidence=[excerpt])
 
-    outputs = {title: {"claims": [claim]} for title, claim in CLAIMS.items()}
-    calls = []
+    drafts = {title: {"claims": [claim]} for title, claim in CLAIMS.items()}
+    reviews = {
+        ((claim["text"], claim["evidence"]),): [{"number": 1, "faithful": True}]
+        for claim in CLAIMS.values()
+    }
+    draft_calls = []
+    review_calls = []
 
     def run(command, *, input, **_options):
         if command[-2:] == ["login", "status"]:
             return subprocess.CompletedProcess(command, 0, "Logged in using ChatGPT", "")
 
         inputs = json.loads(input.split("\n\n", 1)[1])
-        assert inputs["trechos_do_material_base"] == list(SCREENING.evidence)
-        title = inputs["vaga"]["title"]
-        assert inputs["vaga"]["description"] == next(
-            job.description for job in JOBS.values() if job.title == title
-        )
-        calls.append(title)
         schema = Path(command[command.index("--output-schema") + 1])
-        assert json.loads(schema.read_text(encoding="utf-8")) == ResumeDraft.model_json_schema()
+        response_schema = json.loads(schema.read_text(encoding="utf-8"))
+        if response_schema == ResumeReview.model_json_schema():
+            assert set(inputs) == {"claims"}
+            claims = inputs["claims"]
+            assert [claim["number"] for claim in claims] == list(range(1, len(claims) + 1))
+            pairs = tuple((claim["text"], claim["evidence"]) for claim in claims)
+            review_calls.append(pairs)
+            response = {"reviews": reviews[pairs]}
+        else:
+            assert response_schema == ResumeDraft.model_json_schema()
+            assert inputs["trechos_do_material_base"] == list(SCREENING.evidence)
+            title = inputs["vaga"]["title"]
+            assert inputs["vaga"]["description"] == next(
+                job.description for job in JOBS.values() if job.title == title
+            )
+            draft_calls.append(title)
+            response = drafts[title]
         output = Path(command[command.index("--output-last-message") + 1])
-        output.write_text(json.dumps(outputs[title]), encoding="utf-8")
+        output.write_text(json.dumps(response), encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(profile_screening, "run_codex", assess)
     monkeypatch.setattr(codex_cli.shutil, "which", lambda _name: "codex-simulado")
     monkeypatch.setattr(codex_cli.subprocess, "run", run)
-    return outputs, calls
+    return drafts, reviews, draft_calls, review_calls
 
 
 def configure_sources(client: TestClient, *sources: JobSource) -> None:
@@ -98,7 +118,7 @@ def test_resumes_stay_linked_to_their_jobs_and_evidence_after_restart(
     empty_database, monkeypatch, simulated_cli,
 ):
     monkeypatch.setenv("DATABASE_URL", empty_database)
-    _, calls = simulated_cli
+    _, _, draft_calls, review_calls = simulated_cli
     readers = {
         JobSource.PROGRAMATHOR: lambda: [API_JOB],
         JobSource.GUPY: lambda: [MIGRATION_JOB],
@@ -117,16 +137,21 @@ def test_resumes_stay_linked_to_their_jobs_and_evidence_after_restart(
             assert versions[source]["source"] == source
             assert versions[source]["external_id"] == job["external_id"]
             assert versions[source]["claims"] == [CLAIMS[JOBS[source].title]]
+            assert versions[source]["fidelity_checked"] is True
 
     assert len(versions) == 2
     assert versions[JobSource.PROGRAMATHOR]["version_id"] != versions[JobSource.GUPY]["version_id"]
-    assert calls == [API_JOB.title, MIGRATION_JOB.title]
+    assert draft_calls == [API_JOB.title, MIGRATION_JOB.title]
 
     with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
         assert client.post("/api/coletas").status_code == 200
         for source, version in versions.items():
             assert fetch_version(client, source, version["external_id"]).json() == version
-    assert calls == [API_JOB.title, MIGRATION_JOB.title]
+    assert draft_calls == [API_JOB.title, MIGRATION_JOB.title]
+    assert review_calls == [
+        ((CLAIMS[API_JOB.title]["text"], API_EXCERPT),),
+        ((FAITHFUL_MIGRATION, MIGRATION_EXCERPT),),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -141,9 +166,9 @@ def test_invalid_draft_is_rejected_and_can_be_generated_again_after_restart(
     empty_database, monkeypatch, simulated_cli, invalid_claim, error_message,
 ):
     monkeypatch.setenv("DATABASE_URL", empty_database)
-    outputs, calls = simulated_cli
+    drafts, _, draft_calls, review_calls = simulated_cli
     valid_claim = CLAIMS[API_JOB.title]
-    outputs[API_JOB.title] = {"claims": [valid_claim, invalid_claim]}
+    drafts[API_JOB.title] = {"claims": [valid_claim, invalid_claim]}
     readers = {JobSource.PROGRAMATHOR: lambda: [API_JOB]}
 
     with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
@@ -153,7 +178,8 @@ def test_invalid_draft_is_rejected_and_can_be_generated_again_after_restart(
         assert error_message in response.json()["detail"]
         assert fetch_version(client, JobSource.PROGRAMATHOR, API_JOB.external_id).status_code == 404
 
-    outputs[API_JOB.title] = {"claims": [valid_claim]}
+    assert review_calls == []
+    drafts[API_JOB.title] = {"claims": [valid_claim]}
     with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
         assert fetch_version(client, JobSource.PROGRAMATHOR, API_JOB.external_id).status_code == 404
         response = client.post("/api/coletas")
@@ -161,4 +187,86 @@ def test_invalid_draft_is_rejected_and_can_be_generated_again_after_restart(
         version = fetch_version(client, JobSource.PROGRAMATHOR, API_JOB.external_id)
         assert version.status_code == 200, version.text
         assert version.json()["claims"] == [valid_claim]
-    assert calls == [API_JOB.title, API_JOB.title]
+    assert draft_calls == [API_JOB.title, API_JOB.title]
+    assert review_calls == [((valid_claim["text"], valid_claim["evidence"]),)]
+
+
+@pytest.mark.parametrize(
+    ("text", "review", "message"),
+    [
+        (LEADERSHIP_CLAIM, [{"number": 1, "faithful": True}, {"number": 2, "faithful": False}],
+         "Afirmações sem respaldo no trecho citado: 2."),
+        (AD_ONLY_SKILL_CLAIM, [{"number": 1, "faithful": True}, {"number": 2, "faithful": False}],
+         "Afirmações sem respaldo no trecho citado: 2."),
+        (LEADERSHIP_CLAIM, [{"number": 1, "faithful": True}],
+         "A conferência do currículo deve trazer um parecer por afirmação."),
+        (LEADERSHIP_CLAIM, [{"number": 1, "faithful": True}, {"number": 1, "faithful": True}],
+         "A conferência do currículo deve trazer um parecer por afirmação."),
+    ],
+    ids=["leadership", "ad-only-skill", "missing-review", "duplicate-review"],
+)
+def test_a_draft_requires_faithful_reviews_for_every_claim(
+    empty_database, monkeypatch, simulated_cli, text, review, message,
+):
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    drafts, reviews, draft_calls, review_calls = simulated_cli
+    pairs = ((FAITHFUL_MIGRATION, MIGRATION_EXCERPT), (text, MIGRATION_EXCERPT))
+    drafts[MIGRATION_JOB.title] = {
+        "claims": [{"text": claim, "evidence": excerpt} for claim, excerpt in pairs]
+    }
+    reviews[pairs] = review
+    readers = {JobSource.GUPY: lambda: [MIGRATION_JOB]}
+
+    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+        configure_sources(client, *readers)
+        response = client.post("/api/coletas")
+        assert response.status_code == 502, response.text
+        assert response.json()["detail"] == message
+        assert fetch_version(client, JobSource.GUPY, MIGRATION_JOB.external_id).status_code == 404
+
+    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+        assert fetch_version(client, JobSource.GUPY, MIGRATION_JOB.external_id).status_code == 404
+    assert draft_calls == [MIGRATION_JOB.title]
+    assert review_calls == [pairs]
+
+
+@pytest.mark.parametrize(("claim", "faithful"), [(FAITHFUL_MIGRATION, True), (LEADERSHIP_CLAIM, False)])
+def test_existing_resume_keeps_its_id_and_requires_review(
+    empty_database, monkeypatch, simulated_cli, claim, faithful,
+):
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    _, reviews, draft_calls, review_calls = simulated_cli
+    pairs = ((claim, MIGRATION_EXCERPT),)
+    reviews[pairs] = [{"number": 1, "faithful": faithful}]
+    readers = {JobSource.GUPY: lambda: [MIGRATION_JOB]}
+    claims = [{"text": claim, "evidence": MIGRATION_EXCERPT}]
+
+    with TestClient(create_app(source_readers=readers)) as client:
+        configure_sources(client, *readers)
+        assert client.post("/api/coletas").status_code == 200
+
+    with psycopg.connect(empty_database) as connection:
+        connection.execute("ALTER TABLE candidatura.resume_versions DROP COLUMN fidelity_checked")
+        connection.execute("DELETE FROM candidatura.schema_migrations WHERE version = 8")
+        version_id, = connection.execute(
+            """
+            INSERT INTO candidatura.resume_versions (source, external_id, claims)
+            VALUES (%s, %s, %s)
+            RETURNING version_id
+            """,
+            (JobSource.GUPY.value, MIGRATION_JOB.external_id, Jsonb(claims)),
+        ).fetchone()
+
+    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+        before = fetch_version(client, JobSource.GUPY, MIGRATION_JOB.external_id).json()
+        assert before["version_id"] == str(version_id)
+        assert before["claims"] == claims
+        assert before["fidelity_checked"] is False
+        response = client.post("/api/coletas")
+        assert response.status_code == (200 if faithful else 502), response.text
+
+    with TestClient(create_app()) as client:
+        after = fetch_version(client, JobSource.GUPY, MIGRATION_JOB.external_id).json()
+        assert after == {**before, "fidelity_checked": faithful}
+    assert draft_calls == []
+    assert review_calls == [pairs]

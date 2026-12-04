@@ -8,7 +8,7 @@ from app import profile_screening, resume_generation
 from app.collection import SourceJob
 from app.main import create_app
 from app.profile_screening import ProfileAssessment, ProfileScreening
-from app.resume_generation import ResumeClaim, ResumeDraft
+from app.resume_generation import ResumeClaim, ResumeReview
 from app.settings import JobSource
 from app.triage import WorkMode
 
@@ -76,8 +76,10 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
     monkeypatch.setattr(profile_screening, "run_codex", fake_cli)
     generated = []
 
-    def fake_resume_cli(prompt: str, response_model: type[ResumeDraft]) -> ResumeDraft:
+    def fake_resume_cli(prompt, response_model):
         payload = json.loads(prompt.split("\n\n", 1)[1])
+        if response_model is ResumeReview:
+            return ResumeReview(reviews=[{"number": 1, "faithful": True}])
         generated.append(payload["vaga"]["description"])
         return response_model(claims=[ResumeClaim(
             text="Desenvolveu APIs com Python.",
