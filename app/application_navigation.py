@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
+from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from urllib.parse import urljoin, urlsplit
 
@@ -15,6 +16,13 @@ class ApplicationPage:
     redirect: str | None = None
     field_labels: tuple[str, ...] = ()
     next_url: str | None = None
+    closure_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class _ApplicationInspection:
+    review_reason: str | None = None
+    closure_reason: str | None = None
 
 
 type ApplicationRedirectReader = Callable[[str], str | None]
@@ -67,6 +75,14 @@ def _read_http_page(url: str, *, inspect_form: bool) -> ApplicationPage:
             with closing(connection.getresponse()) as response:
                 if response.status in REDIRECT_STATUSES and (location := response.getheader("Location")):
                     return ApplicationPage(redirect=location)
+                # O portal simulado sinaliza o encerramento explicitamente.
+                if (
+                    inspect_form and response.status == HTTPStatus.GONE
+                    and response.getheader("X-Job-Status") == "closed"
+                ):
+                    return ApplicationPage(
+                        closure_reason="Vaga encerrada pelo portal (HTTP 410, X-Job-Status: closed)."
+                    )
                 if 200 <= response.status < 300:
                     if inspect_form and response.headers.get_content_type() == "text/html":
                         encoding = response.headers.get_content_charset() or "utf-8"
@@ -89,7 +105,7 @@ def _destination_review_reason(destination: str, authorized_destinations: list[s
 
 def _inspect_application(
     database_url: str, listing_url: str, read_page: ApplicationPageReader | ApplicationRedirectReader
-) -> str | None:
+) -> _ApplicationInspection:
     if _origin(listing_url) is None:
         raise ApplicationNavigationError("O anúncio precisa de um endereço HTTP ou HTTPS válido.")
 
@@ -98,22 +114,24 @@ def _inspect_application(
     for _ in range(MAX_NAVIGATION_STEPS + 1):
         result = read_page(current_url)
         page = result if isinstance(result, ApplicationPage) else ApplicationPage(redirect=result)
+        if page.closure_reason is not None:
+            return _ApplicationInspection(closure_reason=page.closure_reason)
         settings = read_settings(database_url)
         location = page.redirect
         if location is None:
             if reason := _destination_review_reason(current_url, settings.authorized_destinations):
-                return reason
+                return _ApplicationInspection(review_reason=reason)
             if reason := blocked_form_reason(page.field_labels, settings.blocked_data):
-                return reason
+                return _ApplicationInspection(review_reason=reason)
             location = page.next_url
             if location is None:
-                return None
+                return _ApplicationInspection()
         try:
             current_url = urljoin(current_url, location)
         except ValueError:
-            return INVALID_DESTINATION
+            return _ApplicationInspection(review_reason=INVALID_DESTINATION)
         if reason := _destination_review_reason(current_url, settings.authorized_destinations):
-            return reason
+            return _ApplicationInspection(review_reason=reason)
     raise ApplicationNavigationError("O portal excedeu o limite de navegação.")
 
 
@@ -121,14 +139,14 @@ def check_application_destination(
     database_url: str, source: JobSource, external_id: str,
     read_redirect: ApplicationRedirectReader | ApplicationPageReader,
 ) -> None:
-    """Confere destinos e bloqueios por tela e salva a primeira pendência da vaga."""
+    """Confere o portal e registra um encerramento ou a primeira pendência da vaga."""
     with psycopg.connect(database_url, connect_timeout=5) as connection:
-        # Serializa a verificação da vaga e preserva uma pendência já registrada.
+        # Serializa a verificação da vaga e preserva o resultado já registrado.
         candidate = connection.execute(
             """
             SELECT link FROM candidatura.jobs
             WHERE source = %s AND external_id = %s AND triage_status = 'ready_for_screening'
-              AND application_review_reason IS NULL
+              AND application_review_reason IS NULL AND application_closed_at IS NULL
             FOR UPDATE
             """,
             (source, external_id),
@@ -149,11 +167,21 @@ def check_application_destination(
             return
 
         [listing_url] = candidate
-        if reason := _inspect_application(database_url, listing_url, read_redirect):
+        inspection = _inspect_application(database_url, listing_url, read_redirect)
+        if inspection.closure_reason is not None:
+            connection.execute(
+                """
+                UPDATE candidatura.jobs
+                SET application_closed_at = statement_timestamp(), application_closed_reason = %s
+                WHERE source = %s AND external_id = %s
+                """,
+                (inspection.closure_reason, source, external_id),
+            )
+        elif inspection.review_reason is not None:
             connection.execute(
                 """
                 UPDATE candidatura.jobs SET application_review_reason = %s
                 WHERE source = %s AND external_id = %s
                 """,
-                (reason, source, external_id),
+                (inspection.review_reason, source, external_id),
             )

@@ -1,4 +1,5 @@
 from contextlib import ExitStack
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from unittest.mock import Mock
@@ -8,7 +9,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import profile_screening, resume_generation
-from app.application_navigation import read_http_application_page, read_http_redirect
+from app.application_navigation import (
+    ApplicationNavigationError,
+    read_http_application_page,
+    read_http_redirect,
+)
 from app.collection import SourceJob
 from app.main import create_app
 from app.profile_screening import ProfileAssessment, ProfileScreening
@@ -21,6 +26,7 @@ def application_portals():
     requests = []
     redirects = {}
     pages = {}
+    responses = {}
 
     class PortalHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -32,8 +38,11 @@ def application_portals():
                 self.end_headers()
                 return
 
-            self.send_response(200)
+            status, headers = responses.get(route, (HTTPStatus.OK, {}))
+            self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            for name, value in headers.items():
+                self.send_header(name, value)
             self.end_headers()
             markup = pages.get(route, '<form action="/enviar" method="post"><input name="nome"></form>')
             self.wfile.write(markup.encode("utf-8"))
@@ -54,13 +63,13 @@ def application_portals():
             thread.start()
             stack.callback(thread.join)
             stack.callback(server.shutdown)
-        yield ports, redirects, pages, requests
+        yield ports, redirects, pages, responses, requests
 
 
 @pytest.fixture
 def selected_application(empty_database, monkeypatch, application_portals):
     monkeypatch.setenv("DATABASE_URL", empty_database)
-    (listing_port, _, _), _, _, _ = application_portals
+    (listing_port, _, _), _, _, _, _ = application_portals
     listing = SourceJob(
         external_id="backend-1",
         title="Pessoa desenvolvedora backend",
@@ -88,7 +97,7 @@ def selected_application(empty_database, monkeypatch, application_portals):
 def test_checks_each_redirect_before_visiting_the_destination(
     empty_database, application_portals, selected_application, second_portal,
 ):
-    (listing_port, first_port, second_port), redirects, _, requests = application_portals
+    (listing_port, first_port, second_port), redirects, _, _, requests = application_portals
     first_origin = f"http://127.0.0.1:{first_port}"
     second_origin = f"http://127.0.0.1:{second_port}"
     listing, screening, assessment, resume_cli = selected_application
@@ -174,7 +183,7 @@ def test_checks_each_form_before_advancing_and_preserves_review(
     empty_database, application_portals, selected_application,
     first_field, last_field, blocked_extra, reason,
 ):
-    (listing_port, portal_port, _), redirects, pages, requests = application_portals
+    (listing_port, portal_port, _), redirects, pages, _, requests = application_portals
     portal_origin = f"http://127.0.0.1:{portal_port}"
     listing, screening, assessment, resume_cli = selected_application
     redirects[listing_port, "/vaga"] = f"{portal_origin}/formulario"
@@ -231,7 +240,7 @@ def test_checks_each_form_before_advancing_and_preserves_review(
 
 
 def test_checks_destination_before_opening_next_form_screen(application_portals, selected_application):
-    (listing_port, portal_port, outside_port), redirects, pages, requests = application_portals
+    (listing_port, portal_port, outside_port), redirects, pages, _, requests = application_portals
     portal_origin = f"http://127.0.0.1:{portal_port}"
     outside_origin = f"http://127.0.0.1:{outside_port}"
     listing, screening, _, _ = selected_application
@@ -256,3 +265,83 @@ def test_checks_destination_before_opening_next_form_screen(application_portals,
         assert result.status_code == 200, result.text
         assert f"Destino de candidatura não autorizado: {outside_origin}" in result.text
     assert requests == [(listing_port, "GET", "/vaga"), (portal_port, "GET", "/formulario")]
+
+
+def test_stops_when_portal_closes_job_after_collection_and_preserves_history(
+    empty_database, application_portals, selected_application,
+):
+    (listing_port, portal_port, _), redirects, _, responses, requests = application_portals
+    portal_origin = f"http://127.0.0.1:{portal_port}"
+    listing, screening, assessment, resume_cli = selected_application
+    readers = {JobSource.LINKEDIN_JOBS: lambda: [listing]}
+    redirects[listing_port, "/vaga"] = f"{portal_origin}/formulario"
+    settings = Settings(
+        enabled_sources=[JobSource.LINKEDIN_JOBS],
+        blocked_data=["RG", "CPF"],
+        authorized_destinations=[portal_origin],
+        requirements=[],
+        preferences=[],
+    )
+    history_sql = """
+        SELECT collected_at, application_closed_at, application_closed_reason, application_review_reason
+        FROM candidatura.jobs WHERE source = %s AND external_id = %s
+    """
+    identity = (JobSource.LINKEDIN_JOBS.value, listing.external_id)
+    with TestClient(create_app(source_readers=readers)) as client:
+        assert client.put("/api/configuracoes", json=settings.model_dump(mode="json")).status_code == 204
+        collected = client.post("/api/coletas")
+        assert collected.status_code == 200, collected.text
+        assert [job["external_id"] for job in collected.json()["new_jobs"]] == [listing.external_id]
+    with psycopg.connect(empty_database, autocommit=True) as connection:
+        initial = connection.execute(history_sql, identity).fetchone()
+        assert initial[1:] == (None, None, None)
+        assert read_http_application_page(f"{portal_origin}/formulario").field_labels == ("nome",)
+
+        responses[portal_port, "/formulario"] = (HTTPStatus.GONE, {})
+        app_options = {
+            "source_readers": readers,
+            "profile_screening": screening,
+            "application_page_reader": read_http_application_page,
+        }
+        with TestClient(create_app(**app_options)) as client:
+            failed = client.post("/api/coletas")
+            assert failed.status_code == 502, failed.text
+            assert failed.json() == {"detail": "O portal respondeu com HTTP 410."}
+            assert connection.execute(history_sql, identity).fetchone() == initial
+
+            responses[portal_port, "/formulario"] = (HTTPStatus.GONE, {"X-Job-Status": "closed"})
+            result = client.post("/api/coletas")
+            assert result.status_code == 200, result.text
+            assert result.json()["new_jobs"] == []
+
+        closed = connection.execute(history_sql, identity).fetchone()
+        assert closed[0] == initial[0]
+        assert closed[1] >= closed[0]
+        assert closed[2:] == ("Vaga encerrada pelo portal (HTTP 410, X-Job-Status: closed).", None)
+        expected_visits = [
+            (portal_port, "GET", "/formulario"),
+            (listing_port, "GET", "/vaga"), (portal_port, "GET", "/formulario"),
+            (listing_port, "GET", "/vaga"), (portal_port, "GET", "/formulario"),
+        ]
+        assert requests == expected_visits
+
+        with TestClient(create_app(**app_options)) as client:
+            assert connection.execute(history_sql, identity).fetchone() == closed
+            repeated = client.post("/api/coletas")
+            assert repeated.status_code == 200, repeated.text
+            assert repeated.json()["new_jobs"] == repeated.json()["eligible_jobs"] == []
+        assert connection.execute(history_sql, identity).fetchone() == closed
+    assert requests == expected_visits
+    assert assessment.call_count == 2
+    assert resume_cli.call_count == 2
+
+
+@pytest.mark.parametrize("status", [HTTPStatus.NOT_FOUND, HTTPStatus.SERVICE_UNAVAILABLE])
+def test_http_error_without_closure_signal_still_raises_navigation_error(application_portals, status):
+    (_, portal_port, _), _, _, responses, requests = application_portals
+    responses[portal_port, "/formulario"] = (status, {})
+
+    with pytest.raises(ApplicationNavigationError, match=f"O portal respondeu com HTTP {status.value}"):
+        read_http_application_page(f"http://127.0.0.1:{portal_port}/formulario")
+
+    assert requests == [(portal_port, "GET", "/formulario")]

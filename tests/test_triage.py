@@ -100,7 +100,8 @@ def test_collection_triages_existing_job_after_schema_upgrade(
             """
             ALTER TABLE candidatura.jobs
             DROP COLUMN triage_status, DROP COLUMN triage_reason, DROP COLUMN work_mode,
-            DROP COLUMN resume_usage_paused_at, DROP COLUMN application_review_reason
+            DROP COLUMN resume_usage_paused_at, DROP COLUMN application_review_reason,
+            DROP COLUMN application_closed_at, DROP COLUMN application_closed_reason
             """
         )
         connection.execute("DELETE FROM candidatura.schema_migrations WHERE version > 3")
@@ -115,7 +116,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         ).fetchone()
 
     with TestClient(create_app(source_readers=readers)) as client:
-        assert client.get("/health").json()["schema_version"] == 10
+        assert client.get("/health").json()["schema_version"] == 11
         response = client.post("/api/coletas")
         assert response.status_code == 200
         assert response.json()["new_jobs"] == []
@@ -123,7 +124,8 @@ def test_collection_triages_existing_job_after_schema_upgrade(
     with psycopg.connect(empty_database) as connection:
         saved_jobs = connection.execute("SELECT * FROM candidatura.jobs").fetchall()
     assert saved_jobs == [
-        (*original_job, "awaiting_review", "Dados bloqueados solicitados no anúncio: RG", None, None, None)
+        (*original_job, "awaiting_review", "Dados bloqueados solicitados no anúncio: RG",
+         None, None, None, None, None)
     ]
 
 

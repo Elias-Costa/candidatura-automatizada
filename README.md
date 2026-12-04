@@ -42,7 +42,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":10}
+{"status":"ok","schema_version":11}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -108,7 +108,9 @@ Para ativar a conferência em um ambiente simulado, configure `create_app` com `
 
 Para conferir também os campos, configure `create_app` com `application_page_reader=read_http_application_page`, do mesmo módulo. O leitor usa GET no HTML estático do portal simulado. A aplicação identifica os campos pelos rótulos e atributos, consulta **Dados bloqueados** em cada tela e só segue um link `rel="next"` quando os campos e o destino passam nas verificações. Um pedido de CPF, opcional ou obrigatório, interrompe a navegação e aparece em **Vagas para analisar** como `CPF solicitado no formulário`.
 
-Execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py` com o banco de teste para reproduzir a navegação em portais locais e verificar a pendência no painel após reiniciar.
+O leitor de páginas reconhece o encerramento explícito do portal simulado quando ele responde HTTP 410 com o cabeçalho `X-Job-Status: closed`. A navegação para nessa resposta e o PostgreSQL grava o horário e o motivo em `candidatura.jobs`, nas colunas `application_closed_at` e `application_closed_reason`. Uma nova coleta da mesma vaga preserva esse histórico e mantém a candidatura interrompida.
+
+Execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py` com o banco de teste para reproduzir as verificações de navegação, as pendências e o encerramento em portais locais.
 
 ## Teste de integração
 

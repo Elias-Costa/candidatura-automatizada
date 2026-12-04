@@ -129,6 +129,7 @@ def _triage_and_store(
                     WHERE source = %(source)s AND external_id = %(external_id)s
                       AND triage_status IN ('pending', 'ready_for_screening', 'discarded')
                       AND jobs.application_review_reason IS NULL
+                      AND jobs.application_closed_at IS NULL
                       AND NOT EXISTS (
                           SELECT 1 FROM candidatura.profile_assessments AS assessment
                           WHERE assessment.source = jobs.source AND assessment.external_id = jobs.external_id
@@ -171,6 +172,7 @@ def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]
                 WHERE source = %(source)s AND external_id = %(external_id)s
                   AND triage_status = 'ready_for_screening'
                   AND application_review_reason IS NULL
+                  AND application_closed_at IS NULL
                 FOR UPDATE
                 ON CONFLICT (source, external_id) DO UPDATE
                 SET decision = EXCLUDED.decision, reason = EXCLUDED.reason, evidence = EXCLUDED.evidence

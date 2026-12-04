@@ -337,7 +337,8 @@ def test_existing_resume_keeps_its_id_and_requires_review(
         connection.execute("ALTER TABLE candidatura.resume_versions DROP COLUMN fidelity_checked")
         connection.execute(
             "ALTER TABLE candidatura.jobs DROP COLUMN resume_usage_paused_at, "
-            "DROP COLUMN application_review_reason"
+            "DROP COLUMN application_review_reason, "
+            "DROP COLUMN application_closed_at, DROP COLUMN application_closed_reason"
         )
         connection.execute("DELETE FROM candidatura.schema_migrations WHERE version > 7")
         version_id, = connection.execute(

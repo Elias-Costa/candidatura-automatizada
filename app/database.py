@@ -163,6 +163,22 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (10)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 11"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                ALTER TABLE candidatura.jobs
+                    ADD COLUMN application_closed_at timestamptz,
+                    ADD COLUMN application_closed_reason text,
+                    ADD CONSTRAINT jobs_application_closure CHECK (
+                        (application_closed_at IS NULL) = (application_closed_reason IS NULL)
+                    )
+                """
+            )
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (11)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:
