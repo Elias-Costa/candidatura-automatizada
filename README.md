@@ -6,7 +6,7 @@ Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatí
 
 O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL e oferece um painel para editar as configurações, iniciar uma busca manual e consultar as vagas aguardando análise. A fonte simulada permite demonstrar a coleta e a triagem de dados bloqueados. A rota `GET /health` consulta a versão registrada no banco.
 
-A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo gera um currículo e confere suas afirmações antes de gravar a versão. O fluxo pode verificar os destinos da candidatura após a conferência. A integração com fontes reais, o agendamento e o envio de candidaturas estão no roteiro de implementação.
+A triagem por aderência está disponível com perfil e condição de seleção configurados. Para cada vaga selecionada, o fluxo gera um currículo e confere suas afirmações antes de gravar a versão. Após a conferência, o fluxo pode verificar os destinos da candidatura e os pedidos de dados bloqueados no formulário simulado. A integração com fontes reais, o agendamento e o envio de candidaturas estão no roteiro de implementação.
 
 ## Executar localmente no Windows
 
@@ -106,7 +106,9 @@ Em **Destinos autorizados para envio**, informe uma URL HTTP ou HTTPS por linha.
 
 Para ativar a conferência em um ambiente simulado, configure `create_app` com `application_redirect_reader=read_http_redirect`, de `app.application_navigation`. Depois de conferir o currículo, o fluxo abre o anúncio com GET e consulta a lista persistida antes de abrir cada redirecionamento. Quando uma origem fica fora da lista, **Vagas para analisar** mostra a origem recusada e o link do anúncio. A pendência permanece após reiniciar e reencontrar a vaga.
 
-Execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py` com o banco de teste para reproduzir a navegação em portais locais.
+Para conferir também os campos, configure `create_app` com `application_page_reader=read_http_application_page`, do mesmo módulo. O leitor usa GET no HTML estático do portal simulado. A aplicação identifica os campos pelos rótulos e atributos, consulta **Dados bloqueados** em cada tela e só segue um link `rel="next"` quando os campos e o destino passam nas verificações. Um pedido de CPF, opcional ou obrigatório, interrompe a navegação e aparece em **Vagas para analisar** como `CPF solicitado no formulário`.
+
+Execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py` com o banco de teste para reproduzir a navegação em portais locais e verificar a pendência no painel após reiniciar.
 
 ## Teste de integração
 

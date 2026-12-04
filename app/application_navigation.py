@@ -1,18 +1,28 @@
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from urllib.parse import urljoin, urlsplit
 
 import psycopg
 
+from app.application_form import blocked_form_reason, read_form_markup
 from app.settings import JobSource, read_settings
 
 
+@dataclass(frozen=True)
+class ApplicationPage:
+    redirect: str | None = None
+    field_labels: tuple[str, ...] = ()
+    next_url: str | None = None
+
+
 type ApplicationRedirectReader = Callable[[str], str | None]
+type ApplicationPageReader = Callable[[str], ApplicationPage]
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
-MAX_REDIRECTS = 10
+MAX_NAVIGATION_STEPS = 10
 INVALID_DESTINATION = "O redirecionamento não informou um destino HTTP ou HTTPS válido."
 
 
@@ -36,6 +46,15 @@ def _origin(url: str) -> str | None:
 
 def read_http_redirect(url: str) -> str | None:
     """Lê uma página com GET e devolve o Location sem segui-lo."""
+    return _read_http_page(url, inspect_form=False).redirect
+
+
+def read_http_application_page(url: str) -> ApplicationPage:
+    """Lê a tela com GET, sem seguir redirecionamentos ou ações do formulário."""
+    return _read_http_page(url, inspect_form=True)
+
+
+def _read_http_page(url: str, *, inspect_form: bool) -> ApplicationPage:
     parts = urlsplit(url)
     connection_class = HTTPSConnection if parts.scheme == "https" else HTTPConnection
     target = parts.path or "/"
@@ -47,48 +66,62 @@ def read_http_redirect(url: str) -> str | None:
             connection.request("GET", target)
             with closing(connection.getresponse()) as response:
                 if response.status in REDIRECT_STATUSES and (location := response.getheader("Location")):
-                    return location
+                    return ApplicationPage(redirect=location)
                 if 200 <= response.status < 300:
-                    return None
+                    if inspect_form and response.headers.get_content_type() == "text/html":
+                        encoding = response.headers.get_content_charset() or "utf-8"
+                        field_labels, next_url = read_form_markup(response.read().decode(encoding))
+                        return ApplicationPage(field_labels=field_labels, next_url=next_url)
+                    return ApplicationPage()
                 raise ApplicationNavigationError(f"O portal respondeu com HTTP {response.status}.")
-    except (OSError, HTTPException, ValueError) as error:
+    except (OSError, HTTPException, LookupError, ValueError) as error:
         raise ApplicationNavigationError("Não foi possível abrir a página da candidatura.") from error
 
 
-def _review_reason(database_url: str, destination: str) -> str | None:
+def _destination_review_reason(destination: str, authorized_destinations: list[str]) -> str | None:
     origin = _origin(destination)
     if origin is None:
         return INVALID_DESTINATION
-    settings = read_settings(database_url)
-    if origin not in map(_origin, settings.authorized_destinations):
+    if origin not in map(_origin, authorized_destinations):
         return f"Destino de candidatura não autorizado: {origin}"
     return None
 
 
-def _inspect_redirects(
-    database_url: str, listing_url: str, read_redirect: ApplicationRedirectReader
+def _inspect_application(
+    database_url: str, listing_url: str, read_page: ApplicationPageReader | ApplicationRedirectReader
 ) -> str | None:
     if _origin(listing_url) is None:
         raise ApplicationNavigationError("O anúncio precisa de um endereço HTTP ou HTTPS válido.")
 
     # A primeira leitura abre o anúncio da fonte, sem preencher ou enviar dados.
     current_url = listing_url
-    for _ in range(MAX_REDIRECTS + 1):
-        location = read_redirect(current_url)
+    for _ in range(MAX_NAVIGATION_STEPS + 1):
+        result = read_page(current_url)
+        page = result if isinstance(result, ApplicationPage) else ApplicationPage(redirect=result)
+        settings = read_settings(database_url)
+        location = page.redirect
         if location is None:
-            return _review_reason(database_url, current_url)
+            if reason := _destination_review_reason(current_url, settings.authorized_destinations):
+                return reason
+            if reason := blocked_form_reason(page.field_labels, settings.blocked_data):
+                return reason
+            location = page.next_url
+            if location is None:
+                return None
         try:
             current_url = urljoin(current_url, location)
         except ValueError:
             return INVALID_DESTINATION
-        if reason := _review_reason(database_url, current_url):
+        if reason := _destination_review_reason(current_url, settings.authorized_destinations):
             return reason
-    raise ApplicationNavigationError("O portal excedeu o limite de redirecionamentos.")
+    raise ApplicationNavigationError("O portal excedeu o limite de navegação.")
 
 
 def check_application_destination(
-    database_url: str, source: JobSource, external_id: str, read_redirect: ApplicationRedirectReader
+    database_url: str, source: JobSource, external_id: str,
+    read_redirect: ApplicationRedirectReader | ApplicationPageReader,
 ) -> None:
+    """Confere destinos e bloqueios por tela e salva a primeira pendência da vaga."""
     with psycopg.connect(database_url, connect_timeout=5) as connection:
         # Serializa a verificação da vaga e preserva uma pendência já registrada.
         candidate = connection.execute(
@@ -116,7 +149,7 @@ def check_application_destination(
             return
 
         [listing_url] = candidate
-        if reason := _inspect_redirects(database_url, listing_url, read_redirect):
+        if reason := _inspect_application(database_url, listing_url, read_redirect):
             connection.execute(
                 """
                 UPDATE candidatura.jobs SET application_review_reason = %s
