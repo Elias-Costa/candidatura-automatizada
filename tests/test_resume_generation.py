@@ -1,7 +1,7 @@
 import json
 import re
 import subprocess
-from html import unescape
+from html import escape, unescape
 from io import BytesIO
 from pathlib import Path
 from urllib.request import urlopen
@@ -133,6 +133,13 @@ def fetch_version(client: TestClient, source: JobSource, external_id: str):
     return client.get("/api/curriculos", params={"source": source, "external_id": external_id})
 
 
+def request_version(client: TestClient, source: JobSource, external_id: str):
+    return client.post(
+        "/historico/vaga/curriculo", params={"source": source, "external_id": external_id},
+        follow_redirects=False,
+    )
+
+
 def assert_manual_application_download(client: TestClient, job: SourceJob, version: dict) -> str:
     history = client.get("/historico")
     assert history.status_code == 200
@@ -141,7 +148,7 @@ def assert_manual_application_download(client: TestClient, job: SourceJob, versi
     assert detail.status_code == 200
     [listing_href] = re.findall(r'<a href="([^"]+)">Abrir anúncio</a>', detail.text)
     assert unescape(listing_href) == job.link
-    assert "<dt>Situação</dt><dd>Sem tentativa de envio</dd>" in detail.text
+    assert "<dt>Situação</dt><dd>Para analisar</dd>" in detail.text
     [href] = re.findall(r'<a href="([^"]+)">Baixar currículo conferido \(PDF\)</a>', detail.text)
     download = client.get(unescape(href))
     assert download.status_code == 200
@@ -176,7 +183,15 @@ def test_resumes_stay_linked_to_their_jobs_and_evidence_after_restart(
         configure_sources(client, *readers)
         [action] = re.findall(r'<form action="([^"]+)" method="post">', client.get("/").text)
         assert client.post(action, follow_redirects=False).status_code == 303
+        assert draft_calls == review_calls == []
         for source, job in jobs.items():
+            assert fetch_version(client, source, job.external_id).status_code == 404
+            detail = client.get("/historico/vaga", params={"source": source, "external_id": job.external_id})
+            [generate_href] = re.findall(
+                r'<form action="([^"]+)" method="post"><button type="submit">Gerar currículo personalizado',
+                detail.text,
+            )
+            assert client.post(unescape(generate_href), follow_redirects=False).status_code == 303
             response = fetch_version(client, source, job.external_id)
             assert response.status_code == 200, response.text
             versions[source] = response.json()
@@ -208,6 +223,62 @@ def test_resumes_stay_linked_to_their_jobs_and_evidence_after_restart(
     ]
 
 
+def test_manual_decisions_survive_restart_and_remove_jobs_from_recommendations(
+    empty_database, monkeypatch, simulated_cli, simulated_portal,
+):
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    _, _, draft_calls, review_calls = simulated_cli
+    direct_link, portal_requests = simulated_portal
+    first_job = API_JOB.model_copy(update={"application_link": direct_link})
+    readers = {
+        JobSource.PROGRAMATHOR: lambda: [first_job],
+        JobSource.GUPY: lambda: [MIGRATION_JOB],
+    }
+    decisions = (
+        (JobSource.PROGRAMATHOR, first_job, "Descartar", "Descartada por você"),
+        (JobSource.GUPY, MIGRATION_JOB, "Marcar como candidatura concluída", "Candidatura concluída por você"),
+    )
+    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+        configure_sources(client, *readers)
+        assert client.post("/api/coletas").status_code == 200
+        panel = client.get("/").text
+        assert f'href="{escape(direct_link)}">Abrir candidatura' in panel
+        assert f'href="{MIGRATION_JOB.link}">Abrir anúncio' in panel
+        for source, job, action, result in decisions:
+            params = {"source": source, "external_id": job.external_id}
+            detail = client.get("/historico/vaga", params=params)
+            assert job.description in detail.text
+            [action_href] = re.findall(
+                rf'<form action="([^"]+)" method="post"><button type="submit">{action}</button>', detail.text
+            )
+            saved = client.post(unescape(action_href), follow_redirects=False)
+            assert saved.status_code == 303
+            assert result in client.get(saved.headers["location"]).text
+            assert client.post(unescape(action_href), follow_redirects=False).status_code == 303
+            assert request_version(client, source, job.external_id).status_code == 409
+
+    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+        response = client.post("/api/coletas")
+        assert response.status_code == 200
+        assert response.json()["new_jobs"] == response.json()["recommended_jobs"] == []
+        panel = client.get("/").text
+        history = client.get("/historico").text
+        for _, job, _, result in decisions:
+            assert job.title not in panel
+            assert job.title in history and result in history
+        assert "Nenhuma vaga recomendada para analisar." in panel
+        assert client.post("/historico/vaga/decisao", params={
+            "source": JobSource.PROGRAMATHOR, "external_id": first_job.external_id, "decision": "completed",
+        }).status_code == 409
+
+    assert portal_requests == draft_calls == review_calls == []
+    with psycopg.connect(empty_database) as connection:
+        assert connection.execute("""
+            SELECT manual_status, manual_decided_at IS NOT NULL, application_attempt_id
+            FROM candidatura.jobs ORDER BY manual_status
+        """).fetchall() == [("completed", True, None), ("discarded", True, None)]
+
+
 @pytest.mark.parametrize(
     ("invalid_claim", "error_message"),
     [
@@ -227,7 +298,8 @@ def test_invalid_draft_is_rejected_and_can_be_generated_again_after_restart(
 
     with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
         configure_sources(client, *readers)
-        response = client.post("/api/coletas")
+        assert client.post("/api/coletas").status_code == 200
+        response = request_version(client, JobSource.PROGRAMATHOR, API_JOB.external_id)
         assert response.status_code == 502, response.text
         assert error_message in response.json()["detail"]
         assert fetch_version(client, JobSource.PROGRAMATHOR, API_JOB.external_id).status_code == 404
@@ -241,8 +313,8 @@ def test_invalid_draft_is_rejected_and_can_be_generated_again_after_restart(
     drafts[API_JOB.title] = {"claims": [valid_claim]}
     with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
         assert fetch_version(client, JobSource.PROGRAMATHOR, API_JOB.external_id).status_code == 404
-        response = client.post("/api/coletas")
-        assert response.status_code == 200, response.text
+        response = request_version(client, JobSource.PROGRAMATHOR, API_JOB.external_id)
+        assert response.status_code == 303, response.text
         version = fetch_version(client, JobSource.PROGRAMATHOR, API_JOB.external_id)
         assert version.status_code == 200, version.text
         assert version.json()["claims"] == [valid_claim]
@@ -273,7 +345,8 @@ def test_resume_recovers_from_usage_exhaustion_after_restart(
         """
         with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
             configure_sources(client, source)
-            response = client.post("/api/coletas")
+            assert client.post("/api/coletas").status_code == 200
+            response = request_version(client, source, job.external_id)
             assert response.status_code == 503, response.text
             assert "franquia de uso está esgotada" in response.json()["detail"]
             assert fetch_version(client, source, job.external_id).status_code == 404
@@ -289,14 +362,14 @@ def test_resume_recovers_from_usage_exhaustion_after_restart(
         with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
             assert connection.execute(history_query).fetchall() == [paused]
             assert fetch_version(client, source, job.external_id).status_code == 404
-            assert client.post("/api/coletas").status_code == 503
+            assert client.post("/api/coletas").status_code == 200
+            assert request_version(client, source, job.external_id).status_code == 503
             assert connection.execute(history_query).fetchall() == [paused]
             assert portal_requests == []
 
             exhausted_at.clear()
-            retry = client.post("/api/coletas")
-            assert retry.status_code == 200, retry.text
-            assert retry.json()["new_jobs"] == []
+            retry = request_version(client, source, job.external_id)
+            assert retry.status_code == 303, retry.text
             version = fetch_version(client, source, job.external_id)
             assert version.status_code == 200, version.text
             assert version.json()["claims"] == [CLAIMS[job.title]]
@@ -347,7 +420,8 @@ def test_a_draft_requires_faithful_reviews_for_every_claim(
 
     with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
         configure_sources(client, *readers)
-        response = client.post("/api/coletas")
+        assert client.post("/api/coletas").status_code == 200
+        response = request_version(client, JobSource.GUPY, MIGRATION_JOB.external_id)
         assert response.status_code == 502, response.text
         assert response.json()["detail"] == message
         assert fetch_version(client, JobSource.GUPY, MIGRATION_JOB.external_id).status_code == 404
@@ -384,7 +458,8 @@ def test_existing_resume_keeps_its_id_and_requires_review(
             "DROP COLUMN application_closed_at, DROP COLUMN application_closed_reason, "
             "DROP COLUMN application_attempt_id, DROP COLUMN application_resume_version_id, "
             "DROP COLUMN application_started_at, DROP COLUMN application_confirmed_at, "
-            "DROP COLUMN application_receipt"
+            "DROP COLUMN application_receipt, "
+            "DROP COLUMN application_link, DROP COLUMN manual_status, DROP COLUMN manual_decided_at"
         )
         connection.execute("ALTER TABLE candidatura.resume_versions DROP CONSTRAINT resume_versions_job_version_key")
         connection.execute("ALTER TABLE candidatura.settings DROP COLUMN application_answers")
@@ -406,8 +481,9 @@ def test_existing_resume_keeps_its_id_and_requires_review(
         assert before["fidelity_checked"] is False
         assert "Baixar currículo conferido" not in client.get("/historico/vaga", params=params).text
         assert client.get(download_path, params=params).status_code == 404
-        response = client.post("/api/coletas")
-        assert response.status_code == (200 if faithful else 502), response.text
+        assert client.post("/api/coletas").status_code == 200
+        response = request_version(client, JobSource.GUPY, MIGRATION_JOB.external_id)
+        assert response.status_code == (303 if faithful else 502), response.text
 
     with TestClient(create_app()) as client:
         after = fetch_version(client, JobSource.GUPY, MIGRATION_JOB.external_id).json()

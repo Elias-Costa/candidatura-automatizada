@@ -81,6 +81,8 @@ def test_public_sources_follow_menu_and_store_listings_once(empty_database, monk
     assert result["queried_sources"] == settings["enabled_sources"]
     remote_ok, wwr = result["new_jobs"]
     assert result["eligible_jobs"] == [remote_ok]
+    assert remote_ok["application_link"] == REMOTE_OK_JOB["apply_url"]
+    assert wwr["application_link"] is None
     assert requests == [remote_ok_get, wwr_get]
     expected_jobs = [
         ("Remote OK", "12345", "Desenvolvedora Python", "Empresa Fictícia",
@@ -97,6 +99,7 @@ def test_public_sources_follow_menu_and_store_listings_once(empty_database, monk
         assert response.status_code == 200
         assert response.json() == {
             "queried_sources": settings["enabled_sources"], "new_jobs": [], "eligible_jobs": [remote_ok],
+            "recommended_jobs": [],
         }
         panel = client.get("/").text
         assert f'href="{WWR_LINK}"' in panel

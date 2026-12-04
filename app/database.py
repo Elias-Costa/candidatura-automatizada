@@ -238,6 +238,24 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (14)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 15"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                ALTER TABLE candidatura.jobs
+                    ADD COLUMN application_link text,
+                    ADD COLUMN manual_status text,
+                    ADD COLUMN manual_decided_at timestamptz,
+                    ADD CONSTRAINT jobs_manual_decision CHECK (
+                        (manual_status IS NULL) = (manual_decided_at IS NULL)
+                        AND manual_status IN ('discarded', 'completed')
+                    )
+                """
+            )
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (15)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

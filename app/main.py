@@ -11,12 +11,6 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 from pydantic import ValidationError
 
-from app.application_navigation import (
-    ApplicationNavigationError,
-    ApplicationPageReader,
-    ApplicationRedirectReader,
-    ApplicationSubmitter,
-)
 from app.codex_cli import CodexCliError, CodexUsageLimitError
 from app.collection import CollectionResult, SourceReader, collect_jobs
 from app.collection_schedule import read_daily_time, wait_for_daily_collections
@@ -95,9 +89,6 @@ def _collect(app: FastAPI) -> CollectionResult:
         app.state.database_url,
         app.state.source_readers,
         profile_screening=app.state.profile_screening,
-        application_redirect_reader=app.state.application_redirect_reader,
-        application_page_reader=app.state.application_page_reader,
-        application_submitter=app.state.application_submitter,
     )
 
 
@@ -106,13 +97,13 @@ def run_collection(request: Request) -> CollectionResult:
         return _collect(request.app)
     except CodexUsageLimitError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
-    except (CodexCliError, ApplicationNavigationError, SourceReadError) as error:
+    except (CodexCliError, SourceReadError) as error:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
 
 
 def collect_from_panel(request: Request) -> RedirectResponse:
     run_collection(request)
-    return RedirectResponse("/#vagas-para-analisar", status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse("/#vagas-recomendadas", status_code=status.HTTP_303_SEE_OTHER)
 
 
 def get_resume_version(request: Request, source: JobSource, external_id: str) -> ResumeVersion:
@@ -126,18 +117,12 @@ def create_app(
     *,
     source_readers: Mapping[JobSource, SourceReader] | None = None,
     profile_screening: ProfileScreening | Callable[[], ProfileScreening | None] | None = None,
-    application_redirect_reader: ApplicationRedirectReader | None = None,
-    application_page_reader: ApplicationPageReader | None = None,
-    application_submitter: ApplicationSubmitter | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="Candidatura automatizada",
         lifespan=partial(lifespan, profile_screening=profile_screening),
     )
     app.state.source_readers = dict(source_readers or {})
-    app.state.application_redirect_reader = application_redirect_reader
-    app.state.application_page_reader = application_page_reader
-    app.state.application_submitter = application_submitter
     app.add_api_route("/health", health, methods=["GET"])
     app.add_api_route("/api/coletas", run_collection, methods=["POST"])
     app.add_api_route("/api/curriculos", get_resume_version, methods=["GET"])

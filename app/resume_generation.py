@@ -115,6 +115,8 @@ def generate_resume(database_url: str, job: CollectedJob, evidence: tuple[str, .
             LEFT JOIN candidatura.resume_versions AS version USING (source, external_id)
             WHERE job.source = %(source)s AND job.external_id = %(external_id)s
               AND job.triage_status = 'ready_for_screening' AND assessment.decision = 'selected'
+              AND job.manual_status IS NULL AND job.application_review_reason IS NULL
+              AND job.application_closed_at IS NULL AND job.application_attempt_id IS NULL
               AND version.fidelity_checked IS NOT TRUE
             """,
             identity,
@@ -136,10 +138,11 @@ def generate_resume(database_url: str, job: CollectedJob, evidence: tuple[str, .
                 SET resume_usage_paused_at = statement_timestamp()
                 WHERE source = %(source)s AND external_id = %(external_id)s
                   AND resume_usage_paused_at IS NULL
+                  AND manual_status IS NULL
                 """,
                 identity,
             )
-            # Salva a pausa antes de propagar a falha que encerra a coleta.
+            # Salva a pausa antes de devolver a falha ao solicitante do currículo.
             connection.commit()
             raise
 
@@ -150,6 +153,8 @@ def generate_resume(database_url: str, job: CollectedJob, evidence: tuple[str, .
             SELECT 1 FROM candidatura.jobs
             WHERE source = %(source)s AND external_id = %(external_id)s
               AND triage_status = 'ready_for_screening'
+              AND manual_status IS NULL AND application_review_reason IS NULL
+              AND application_closed_at IS NULL AND application_attempt_id IS NULL
             FOR UPDATE
             """,
             identity,

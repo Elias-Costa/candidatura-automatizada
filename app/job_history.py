@@ -2,23 +2,27 @@ from datetime import datetime
 from html import escape
 from pathlib import Path
 from string import Template
-from urllib.parse import urlencode
+from typing import Literal
 from uuid import UUID
 
 import psycopg
 from fastapi import APIRouter, HTTPException, Request, Response, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel
 
-from app.resume_generation import ResumeClaim
+from app.codex_cli import CodexCliError, CodexUsageLimitError
+from app.collection import CollectedJob
+from app.resume_generation import ResumeClaim, generate_resume, read_resume_version
 from app.resume_pdf import render_resume_pdf
-from app.review_queue import is_openable_job_link
+from app.review_queue import is_openable_job_link, job_query
 from app.settings import JobSource
 
 router = APIRouter()
 history_template = Template(Path(__file__).with_name("history.html").read_text(encoding="utf-8"))
 
+type ManualDecision = Literal["discarded", "completed"]
+manual_results = {"discarded": "Descartada por você", "completed": "Candidatura concluída por você"}
 
 class JobHistoryEntry(BaseModel):
     source: JobSource
@@ -29,7 +33,10 @@ class JobHistoryEntry(BaseModel):
 
 class JobHistory(JobHistoryEntry):
     link: str
+    application_link: str | None
+    description: str
     collected_at: datetime
+    triage_status: str
     triage_reason: str | None
     profile_decision: str | None
     profile_reason: str | None
@@ -39,6 +46,8 @@ class JobHistory(JobHistoryEntry):
     application_started_at: datetime | None
     application_confirmed_at: datetime | None
     application_receipt: str | None
+    manual_status: ManualDecision | None
+    manual_decided_at: datetime | None
     resume_version_id: UUID | None
     resume_claims: list[ResumeClaim] | None
     resume_fidelity_checked: bool | None
@@ -49,6 +58,8 @@ class JobHistory(JobHistoryEntry):
 
     @property
     def result(self) -> str:
+        if self.manual_status is not None:
+            return manual_results[self.manual_status]
         if self.application_confirmed_at is not None:
             return "Enviada"
         if self.application_attempt_id is not None:
@@ -57,7 +68,18 @@ class JobHistory(JobHistoryEntry):
             return "Vaga encerrada"
         if self.review_reason is not None:
             return "Aguardando análise"
-        return "Sem tentativa de envio"
+        return "Para analisar" if self.can_generate_resume else "Coletada"
+
+    @property
+    def can_generate_resume(self) -> bool:
+        return (
+            self.manual_status is None
+            and self.triage_status == "ready_for_screening"
+            and self.profile_decision == "selected"
+            and self.review_reason is None
+            and self.application_attempt_id is None
+            and self.application_closed_reason is None
+        )
 
 
 def read_job_history(database_url: str, source: JobSource, external_id: str) -> JobHistory | None:
@@ -65,7 +87,7 @@ def read_job_history(database_url: str, source: JobSource, external_id: str) -> 
         row = connection.execute(
             """
             SELECT jobs.source, jobs.external_id, jobs.title, jobs.company, jobs.link,
-                   jobs.collected_at, jobs.triage_reason,
+                   jobs.application_link, jobs.description, jobs.collected_at, jobs.triage_status, jobs.triage_reason,
                    assessment.decision AS profile_decision, assessment.reason AS profile_reason,
                    COALESCE(jobs.application_review_reason,
                        CASE WHEN jobs.triage_status = 'awaiting_review' THEN jobs.triage_reason
@@ -73,6 +95,7 @@ def read_job_history(database_url: str, source: JobSource, external_id: str) -> 
                    ) AS review_reason,
                    jobs.application_closed_reason, jobs.application_attempt_id,
                    jobs.application_started_at, jobs.application_confirmed_at, jobs.application_receipt,
+                   jobs.manual_status, jobs.manual_decided_at,
                    resume.version_id AS resume_version_id, resume.claims AS resume_claims,
                    resume.fidelity_checked AS resume_fidelity_checked
             FROM candidatura.jobs AS jobs
@@ -110,7 +133,7 @@ def history_index(request: Request) -> HTMLResponse:
     with psycopg.connect(request.app.state.database_url, connect_timeout=5, row_factory=dict_row) as connection:
         rows = connection.execute(
             """
-            SELECT source, external_id, title, company
+            SELECT source, external_id, title, company, manual_status
             FROM candidatura.jobs
             ORDER BY collected_at DESC, source, external_id
             """
@@ -122,10 +145,13 @@ def history_index(request: Request) -> HTMLResponse:
     entries = []
     for row in rows:
         job = JobHistoryEntry.model_validate(row)
-        query = urlencode({"source": job.source.value, "external_id": job.external_id})
+        query = job_query(job.source, job.external_id)
+        result = manual_results.get(row["manual_status"])
         entries.append(
             f'<li><a href="/historico/vaga?{escape(query)}">{escape(job.title)}</a>'
-            f'<p>{escape(job.company)} · {escape(job.source.value)}</p></li>'
+            f'<p>{escape(job.company)} · {escape(job.source.value)}</p>'
+            + (f"<p>{result}</p>" if result else "")
+            + "</li>"
         )
     return _render_history("Histórico de vagas", '<ul class="jobs">' + "".join(entries) + "</ul>")
 
@@ -137,6 +163,7 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Vaga não encontrada no histórico.")
 
     openable = is_openable_job_link(job.link)
+    query = escape(job_query(job.source, job.external_id))
     origin = _description_list(
         ("Empresa", job.company),
         ("Fonte", job.source.value),
@@ -145,6 +172,8 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
     )
     if openable:
         origin += f'<p><a href="{escape(job.link)}">Abrir anúncio</a></p>'
+    if job.application_link and is_openable_job_link(job.application_link):
+        origin += f'<p><a href="{escape(job.application_link)}">Abrir candidatura</a></p>'
     selection = _description_list(
         ("Triagem", job.triage_reason if job.triage_reason != job.review_reason else None),
         ("Motivo da seleção", job.profile_reason if job.profile_decision == "selected" else None),
@@ -152,6 +181,7 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
     )
     outcome = _description_list(
         ("Situação", job.result),
+        ("Decisão registrada em", _timestamp(job.manual_decided_at)),
         ("Motivo da análise", job.review_reason),
         ("Motivo do encerramento", job.application_closed_reason),
         ("Tentativa", str(job.application_attempt_id) if job.application_attempt_id is not None else None),
@@ -165,18 +195,87 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
         claims = "".join(f"<li>{escape(claim.text)}</li>" for claim in job.resume_claims or [])
         resume = _description_list((version_label, str(job.resume_version_id))) + f"<ul>{claims}</ul>"
         if job.checked_resume_claims:
-            query = urlencode({"source": job.source.value, "external_id": job.external_id})
             resume += (
-                f'<p><a href="/historico/vaga/curriculo?{escape(query)}">Baixar currículo conferido (PDF)</a></p>'
+                f'<p><a href="/historico/vaga/curriculo?{query}">Baixar currículo conferido (PDF)</a></p>'
             )
+    actions = []
+    if job.can_generate_resume and not job.checked_resume_claims and request.app.state.profile_screening:
+        actions.append(
+            f'<form action="/historico/vaga/curriculo?{query}" method="post">'
+            '<button type="submit">Gerar currículo personalizado</button></form>'
+        )
+    if job.manual_status is None:
+        for decision, label in (("discarded", "Descartar"), ("completed", "Marcar como candidatura concluída")):
+            actions.append(
+                f'<form action="/historico/vaga/decisao?{query}&amp;decision={decision}" method="post">'
+                f'<button type="submit">{label}</button></form>'
+            )
+    action_section = (
+        '<section><h2>Decisão sobre a vaga</h2><div class="actions">' + "".join(actions) + "</div></section>"
+        if actions else ""
+    )
 
     return _render_history(
         job.title,
         '<p><a href="/historico">Voltar ao histórico</a></p>'
         f"<section><h2>Origem</h2>{origin}</section>"
+        f'<section><h2>Descrição</h2><p class="job-description">{escape(job.description)}</p></section>'
         + (f"<section><h2>Triagem e seleção</h2>{selection}</section>" if selection else "")
         + f"<section><h2>Currículo</h2>{resume}</section>"
-        + f"<section><h2>Resultado da candidatura</h2>{outcome}</section>",
+        + f"<section><h2>Resultado da candidatura</h2>{outcome}</section>"
+        + action_section,
+    )
+
+
+@router.post("/historico/vaga/decisao", include_in_schema=False)
+def decide_job(request: Request, source: JobSource, external_id: str, decision: ManualDecision) -> RedirectResponse:
+    with psycopg.connect(request.app.state.database_url, connect_timeout=5) as connection:
+        result = connection.execute(
+            """
+            UPDATE candidatura.jobs
+            SET manual_status = %s, manual_decided_at = COALESCE(manual_decided_at, statement_timestamp())
+            WHERE source = %s AND external_id = %s AND (manual_status IS NULL OR manual_status = %s)
+            """,
+            (decision, source.value, external_id, decision),
+        )
+        if result.rowcount == 0:
+            exists = connection.execute(
+                "SELECT 1 FROM candidatura.jobs WHERE source = %s AND external_id = %s",
+                (source.value, external_id),
+            ).fetchone()
+            if exists is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Vaga não encontrada no histórico.")
+            raise HTTPException(status.HTTP_409_CONFLICT, detail="A vaga já tem uma decisão registrada.")
+    return RedirectResponse(
+        f"/historico/vaga?{job_query(source, external_id)}", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+@router.post("/historico/vaga/curriculo", include_in_schema=False)
+def request_resume(request: Request, source: JobSource, external_id: str) -> RedirectResponse:
+    database_url = request.app.state.database_url
+    screening = request.app.state.profile_screening
+    with psycopg.connect(database_url, connect_timeout=5, row_factory=dict_row) as connection:
+        row = connection.execute(
+            "SELECT * FROM candidatura.jobs WHERE source = %s AND external_id = %s",
+            (source.value, external_id),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Vaga não encontrada no histórico.")
+    if screening is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="Configure o perfil para gerar o currículo.")
+    job = CollectedJob.model_validate(row)
+    try:
+        generate_resume(database_url, job, screening.evidence)
+    except CodexUsageLimitError as error:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+    except CodexCliError as error:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
+    version = read_resume_version(database_url, source, external_id)
+    if version is None or not version.fidelity_checked:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="A vaga precisa estar entre as recomendações ativas.")
+    return RedirectResponse(
+        f"/historico/vaga?{job_query(source, external_id)}", status_code=status.HTTP_303_SEE_OTHER
     )
 
 

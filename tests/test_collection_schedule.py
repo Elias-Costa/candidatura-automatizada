@@ -8,7 +8,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import collection_schedule
-from app.application_navigation import read_http_application_page, submit_simulated_application
 from app.main import create_app
 from app.settings import JobSource
 from app.simulated_sources import read_simulated_programathor
@@ -43,8 +42,6 @@ def test_daily_schedule_shares_manual_triage_and_preserves_result_on_restart(
             JobSource.PROGRAMATHOR: enabled_reader,
             JobSource.LINKEDIN_JOBS: disabled_reader,
         },
-        "application_page_reader": read_http_application_page,
-        "application_submitter": submit_simulated_application,
     }
     settings = {
         "enabled_sources": ["Programathor"],

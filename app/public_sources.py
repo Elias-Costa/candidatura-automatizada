@@ -9,8 +9,12 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
+from pydantic import HttpUrl, TypeAdapter, ValidationError
+
 from app.collection import SourceJob
 from app.settings import JobSource
+
+application_url_validator = TypeAdapter(HttpUrl)
 
 
 REMOTE_OK_FEED = "https://remoteok.com/api"
@@ -67,7 +71,8 @@ def _read_feed(source: JobSource, url: str, media_type: str) -> bytes:
 
 
 def _listing(
-    external_id: str, title: str, company: str, description: str, link: str, host: str
+    external_id: str, title: str, company: str, description: str, link: str, host: str,
+    application_link: str | None = None,
 ) -> SourceJob:
     if not all(isinstance(value, str) and value.strip() for value in (
         external_id, title, company, description, link,
@@ -85,8 +90,21 @@ def _listing(
         raise ValueError("Descrição sem texto no anúncio.")
     return SourceJob(
         external_id=external_id.strip(), title=title.strip(), company=company.strip(),
-        description=text, link=link,
+        description=text, link=link, application_link=application_link,
     )
+
+
+def _application_link(value: object, listing_link: str) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        application = application_url_validator.validate_python(value)
+        listing = application_url_validator.validate_python(listing_link)
+    except ValidationError:
+        return None
+    if application == listing or application.username is not None or application.password is not None:
+        return None
+    return str(application)
 
 
 def read_remote_ok() -> list[SourceJob]:
@@ -98,6 +116,7 @@ def read_remote_ok() -> list[SourceJob]:
         return [
             _listing(
                 job["id"], job["position"], job["company"], job["description"], job["url"], "remoteok.com",
+                application_link=_application_link(job.get("apply_url"), job["url"]),
             )
             for job in feed[1:]
         ]

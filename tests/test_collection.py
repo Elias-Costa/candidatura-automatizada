@@ -62,6 +62,7 @@ def test_manual_collection_queries_only_enabled_source_and_preserves_job_after_r
         "queried_sources": ["Programathor"],
         "new_jobs": [],
         "eligible_jobs": [{**new_job, "collected_at": collected_at_json}],
+        "recommended_jobs": [],
     }
     assert enabled_reader.call_count == 2
     disabled_reader.assert_not_called()
@@ -69,7 +70,7 @@ def test_manual_collection_queries_only_enabled_source_and_preserves_job_after_r
     with psycopg.connect(empty_database, row_factory=dict_row) as connection:
         saved_jobs = connection.execute(
             """
-            SELECT source, external_id, title, company, description, link, work_mode, collected_at
+            SELECT source, external_id, title, company, description, link, application_link, work_mode, collected_at
             FROM candidatura.jobs
             """
         ).fetchall()

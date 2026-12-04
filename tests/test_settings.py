@@ -1,17 +1,8 @@
-import json
-import re
-from html import unescape
-
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import create_app
-
-
-def _menu_answers(markup: str) -> list[dict[str, str]]:
-    match = re.search(r'id="application-answers" data-answers="([^"]*)"', markup)
-    assert match is not None
-    return json.loads(unescape(match[1]))
+from app.settings import read_settings
 
 
 def test_settings_menu_preserves_edits_after_restart(
@@ -43,14 +34,13 @@ def test_settings_menu_preserves_edits_after_restart(
         assert initial_menu.text.count('name="enabled_sources"') == 12
         assert " checked>" not in initial_menu.text
         assert 'name="blocked_data">RG\nCPF</textarea>' in initial_menu.text
-        assert 'name="authorized_destinations"></textarea>' in initial_menu.text
-        assert _menu_answers(initial_menu.text) == []
+        assert 'name="authorized_destinations"' not in initial_menu.text
+        assert "Respostas a perguntas obrigatórias" not in initial_menu.text
 
         assert client.put("/api/configuracoes", json=initial_settings).status_code == 204
         enabled_menu = client.get("/").text
         assert 'value="LinkedIn Jobs" checked' in enabled_menu
         assert 'value="Programathor" checked' in enabled_menu
-        assert 'name="authorized_destinations"></textarea>' in enabled_menu
 
         assert client.put("/api/configuracoes", json=edited_settings).status_code == 204
 
@@ -73,20 +63,17 @@ def test_settings_menu_preserves_edits_after_restart(
         assert 'value="Programathor" checked' in restarted_menu.text
         assert 'value="LinkedIn Jobs">' in restarted_menu.text
         assert 'name="blocked_data">RG\nCPF\nCNH</textarea>' in restarted_menu.text
-        assert (
-            'name="authorized_destinations">https://www.linkedin.com</textarea>'
-            in restarted_menu.text
-        )
         assert 'name="requirements">Trabalho remoto</textarea>' in restarted_menu.text
         assert (
             'name="preferences">Equipe de P&amp;D\nHorário flexível</textarea>'
             in restarted_menu.text
         )
-        assert _menu_answers(restarted_menu.text) == edited_settings["application_answers"]
-
-        previous_format = {key: value for key, value in edited_settings.items() if key != "application_answers"}
-        assert client.put("/api/configuracoes", json=previous_format).status_code == 204
-        assert _menu_answers(client.get("/").text) == edited_settings["application_answers"]
+        panel_settings = {
+            key: value for key, value in edited_settings.items()
+            if key not in {"application_answers", "authorized_destinations"}
+        }
+        assert client.put("/api/configuracoes", json=panel_settings).status_code == 204
+        assert read_settings(empty_database).model_dump(mode="json") == edited_settings
 
         assert client.put("/api/configuracoes", json={**edited_settings, "application_answers": []}).status_code == 204
-        assert _menu_answers(client.get("/").text) == []
+        assert read_settings(empty_database).application_answers == []

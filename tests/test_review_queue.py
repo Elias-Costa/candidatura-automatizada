@@ -46,7 +46,7 @@ def test_panel_opens_the_pending_job_and_preserves_it_after_restart_and_collecti
         assert collected_panel.status_code == 200
         [redirect] = collected_panel.history
         assert redirect.status_code == 303
-        assert redirect.headers["location"] == "/#vagas-para-analisar"
+        assert redirect.headers["location"] == "/#vagas-recomendadas"
         assert "Vagas para analisar</h2>" in collected_panel.text
         assert "Vaga elegível" not in collected_panel.text
         assert "Pesquisa &amp; Tecnologia" in collected_panel.text

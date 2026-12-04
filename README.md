@@ -1,12 +1,10 @@
 # Candidatura automatizada
 
-Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatíveis com o perfil do candidato e preparar um currículo específico para cada candidatura. O fluxo foi planejado para rodar no computador do mantenedor, que define as preferências e decide como tratar as vagas encaminhadas para análise.
+Projeto pessoal para buscar vagas diariamente e recomendar oportunidades de alto potencial com base no perfil e nas preferências do mantenedor. O painel mostra a justificativa e os links de cada vaga, oferece currículo personalizado sob demanda e registra as decisões do mantenedor.
 
 ## Estado do projeto
 
-O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL e oferece um painel para editar as configurações, iniciar uma busca manual e consultar as vagas aguardando análise. A fonte simulada permite demonstrar a coleta e a triagem de dados bloqueados. A rota `GET /health` consulta a versão registrada no banco.
-
-A aplicação local coleta vagas de Remote OK e We Work Remotely em buscas manuais ou agendadas. Com o perfil configurado, o fluxo gera e confere o currículo das vagas selecionadas. O painel dá acesso ao anúncio e ao PDF para que o mantenedor conclua a candidatura no portal. O envio automático e seu comprovante foram exercitados no portal simulado.
+O backend FastAPI inicia localmente e prepara o esquema do PostgreSQL. A aplicação coleta vagas de Remote OK e We Work Remotely em buscas manuais ou agendadas. Com o perfil configurado, o fluxo avalia a aderência e apresenta as vagas em **Vagas recomendadas**. O mantenedor se candidata diretamente no portal e acompanha suas decisões no painel.
 
 ## Executar localmente no Windows
 
@@ -42,7 +40,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":14}
+{"status":"ok","schema_version":15}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -51,7 +49,7 @@ A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) en
 
 Abra [Configurações](http://127.0.0.1:8000/) com a aplicação em execução. Em uma instalação nova, as 12 fontes de busca começam desmarcadas, RG e CPF já constam em **Dados bloqueados** e as demais listas começam vazias.
 
-Marque as fontes que deseja consultar e informe um item por linha nos campos de texto. Use **Salvar configurações** para gravar as escolhas. O menu recupera os valores após reiniciar a aplicação. A seleção das fontes de busca e a lista de destinos autorizados para envio são independentes.
+Marque as fontes que deseja consultar e informe um item por linha nos campos de texto. Use **Salvar configurações** para gravar as escolhas. O menu recupera os valores após reiniciar a aplicação.
 
 ### Demonstrar a coleta manual
 
@@ -61,7 +59,7 @@ Para demonstrar o fluxo desde a fila vazia, aponte `DATABASE_URL` para um banco 
 .\.venv\Scripts\python.exe -m uvicorn app.simulated_sources:create_simulated_app --factory --host 127.0.0.1 --port 8000
 ```
 
-Habilite **Programathor** no menu e salve. Abra [Vagas para analisar](http://127.0.0.1:8000/#vagas-para-analisar) e clique em **Buscar vagas**. O painel exibe o cargo, a empresa e o motivo da pendência. Clique no cargo para abrir a vaga no portal simulado. Reinicie a aplicação com o mesmo banco e busque novamente para verificar que a vaga continua aparecendo uma única vez.
+Habilite **Programathor** no menu e salve. Clique em **Buscar vagas** e abra [Vagas para analisar](http://127.0.0.1:8000/#vagas-para-analisar). A seção exibe o cargo, a empresa e o motivo da pendência. Clique no cargo para abrir a vaga no portal simulado. Reinicie a aplicação com o mesmo banco e busque novamente para verificar que a vaga continua aparecendo uma única vez.
 
 Para consultar o resultado da coleta pela API, use o comando abaixo.
 
@@ -69,7 +67,7 @@ Para consultar o resultado da coleta pela API, use o comando abaixo.
 Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/coletas | ConvertTo-Json -Depth 4
 ```
 
-A resposta lista as fontes consultadas e as vagas recém-registradas. A simulação retorna uma vaga fictícia com cargo, empresa, descrição, origem, link e data da coleta. Em uma nova busca no mesmo banco, a fonte é consultada novamente e a vaga já registrada fica fora da lista de novas vagas. A demonstração usa dados em memória e grava o resultado no PostgreSQL local.
+A resposta lista as fontes consultadas, as vagas recém-registradas e as recomendações da varredura em `recommended_jobs`. A simulação retorna uma vaga fictícia com cargo, empresa, descrição, origem, link e data da coleta. Em uma nova busca no mesmo banco, a fonte é consultada novamente e a vaga já registrada fica fora da lista de novas vagas. A demonstração usa dados em memória e grava o resultado no PostgreSQL local.
 
 O fluxo LangGraph também verifica pedidos explícitos no anúncio, como “informe o RG”, usando **Dados bloqueados** do menu. A vaga fictícia pede RG. Com a configuração inicial, o PostgreSQL grava `awaiting_review` e o motivo `Dados bloqueados solicitados no anúncio: RG` nas colunas `triage_status` e `triage_reason` de `candidatura.jobs`.
 
@@ -95,58 +93,29 @@ $env:CANDIDATURA_PROFILE_FILE = 'C:/caminho/para/perfil.json'
 
 A API relê o arquivo a cada inicialização. Com a variável ausente, a busca funciona sem avaliação de perfil nem geração de currículos. Com um arquivo inválido ou inacessível, a inicialização informa o problema. Para usar o CLI oficial, confirme o login pelo ChatGPT, a franquia disponível e o saldo extra zero conforme [Adaptador do Codex CLI](#adaptador-do-codex-cli).
 
-A decisão, o motivo e os trechos citados ficam em `candidatura.profile_assessments`, associados à vaga por `source` e `external_id`. Vagas encaminhadas para análise aparecem no painel e preservam a pendência nas próximas buscas. Testes e integrações Python também podem fornecer `ProfileScreening` diretamente para `create_app`.
+A condição de seleção configurada determina quais vagas elegíveis têm alto potencial. A decisão, o motivo e os trechos citados ficam em `candidatura.profile_assessments`, associados à vaga por `source` e `external_id`. Vagas encaminhadas para análise aparecem no painel e preservam a pendência nas próximas buscas. Testes e integrações Python também podem fornecer `ProfileScreening` diretamente para `create_app`.
 
 Com o banco de teste configurado como descrito abaixo, execute `.\.venv\Scripts\python.exe -m pytest tests/test_profile_screening.py`. Os testes percorrem a aplicação com vagas, perfil e respostas fictícios, incluindo a exclusão do regime híbrido antes do CLI.
 
+### Analisar uma vaga e registrar a candidatura
+
+Em **Vagas recomendadas**, o painel mostra o cargo, a empresa, a fonte e a justificativa. Use **Abrir candidatura** quando houver link direto fornecido pela fonte. **Abrir anúncio** leva à página da vaga. Clique no cargo para ler a descrição e acessar as ações.
+
+- **Descartar** registra a decisão no histórico e retira a vaga das recomendações.
+- **Gerar currículo personalizado** solicita um currículo para aquela vaga. Depois da conferência, o painel oferece **Baixar currículo conferido (PDF)**.
+- **Marcar como candidatura concluída** registra que você concluiu a candidatura no portal. A geração do currículo é opcional.
+
+A busca termina na recomendação. Login, formulário e envio acontecem no portal, sob controle do mantenedor. A lista de recomendações exclui vagas descartadas ou concluídas, inclusive após reiniciar e reencontrá-las na fonte. **Histórico de vagas** mantém as duas decisões e os PDFs já gerados.
+
 ### Consultar a versão do currículo
 
-Depois de salvar uma decisão de seleção, o fluxo usa o Codex CLI para gerar afirmações a partir da descrição da vaga e dos trechos em `ProfileScreening.evidence`. Cada afirmação deve citar um desses trechos. Em uma segunda chamada, o CLI confere se o trecho sustenta toda a afirmação. O fluxo valida os pareceres e só grava uma nova versão se todas as afirmações passarem. Se alguma resposta for inválida ou alguma afirmação ficar sem respaldo, a API devolve HTTP 502 e uma nova coleta pode tentar a geração novamente.
+Quando você solicita a geração, o Codex CLI usa a descrição da vaga e os trechos em `ProfileScreening.evidence`. A aplicação exige um trecho para cada afirmação e grava a versão depois que a conferência de fidelidade passa.
 
-Use `source` e `external_id` da vaga para consultar a versão. A API retorna o identificador `version_id`, a lista de afirmações `claims` com o texto `text` e o trecho original `evidence`, e o campo `fidelity_checked`. O valor `true` indica que todas as afirmações passaram na conferência. Versões criadas antes da etapa 10 aparecem com `false` e passam pela conferência quando a vaga volta a ser selecionada. O resultado é gravado no PostgreSQL, preservando o identificador, o texto e o trecho de cada afirmação.
+A consulta `GET /api/curriculos?source=Programathor&external_id=id-da-vaga` retorna `version_id`, as afirmações com suas evidências e `fidelity_checked`. Quando ainda não há versão, retorna HTTP 404. Versões antigas que aguardam conferência mantêm seu identificador e passam pela conferência ao solicitar geração.
 
-```powershell
-$origem = [uri]::EscapeDataString('Programathor')
-$idExterno = [uri]::EscapeDataString('id-da-vaga-selecionada')
-Invoke-RestMethod "http://127.0.0.1:8000/api/curriculos?source=$origem&external_id=$idExterno" |
-    ConvertTo-Json -Depth 4
-```
+Se o CLI atingir o limite durante a geração ou a conferência, a solicitação retorna HTTP 503. A primeira pausa fica registrada no PostgreSQL. Quando a franquia voltar, use **Gerar currículo personalizado** na mesma vaga para tentar novamente.
 
-Substitua `Programathor` e `id-da-vaga-selecionada` pelos valores da vaga selecionada. A API devolve HTTP 404 quando ela ainda está sem versão. Para reproduzir o cenário com material fictício e CLI simulado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_resume_generation.py`.
-
-### Retomar um currículo após o limite de uso
-
-Se o CLI informar que atingiu o limite de uso durante a geração ou a conferência, a coleta retorna HTTP 503. O primeiro registro da pausa fica em `candidatura.jobs.resume_usage_paused_at`. Quando a franquia voltar, clique em **Buscar vagas** ou chame `POST /api/coletas`. Ao reencontrar a vaga, o fluxo aplica as verificações habituais e, se ela for selecionada, volta à personalização. A versão conferida encerra a pendência e o horário da pausa permanece no histórico.
-
-### Conferir os destinos da candidatura
-
-Em **Destinos autorizados para envio**, informe uma URL HTTP ou HTTPS por linha. A autorização vale para a origem da URL. Uma entrada como `https://carreiras.empresa.example` cobre os caminhos desse host na porta padrão do HTTPS. Outro protocolo, subdomínio ou porta precisa de uma autorização própria.
-
-Para ativar a conferência em um ambiente simulado, configure `create_app` com `application_redirect_reader=read_http_redirect`, de `app.application_navigation`. Depois de conferir o currículo, o fluxo abre o anúncio com GET e consulta a lista persistida antes de abrir cada redirecionamento. Quando uma origem fica fora da lista, **Vagas para analisar** mostra a origem recusada e o link do anúncio. A pendência permanece após reiniciar e reencontrar a vaga.
-
-Para conferir também os campos, configure `create_app` com `application_page_reader=read_http_application_page`, do mesmo módulo. O leitor usa GET no HTML estático do portal simulado. A aplicação identifica os campos pelos rótulos e atributos, consulta **Dados bloqueados** em cada tela e só segue um link `rel="next"` quando os campos e o destino passam nas verificações. Um pedido de CPF, opcional ou obrigatório, interrompe a navegação e aparece em **Vagas para analisar** como `CPF solicitado no formulário`.
-
-O leitor de páginas reconhece o encerramento explícito do portal simulado quando ele responde HTTP 410 com o cabeçalho `X-Job-Status: closed`. A navegação para nessa resposta e o PostgreSQL grava o horário e o motivo em `candidatura.jobs`, nas colunas `application_closed_at` e `application_closed_reason`. Uma nova coleta da mesma vaga preserva esse histórico e mantém a candidatura interrompida.
-
-Em **Respostas a perguntas obrigatórias**, cadastre pares de pergunta e resposta, inclusive para pretensão salarial. Copie o texto do formulário. Na comparação, a aplicação ignora diferenças de maiúsculas e de espaços. Se o portal simulado exibir uma pergunta obrigatória sem resposta cadastrada, a candidatura para naquela tela e **Vagas para analisar** mostra a pergunta. A varredura segue com as outras vagas. Depois de reiniciar ou reencontrar a vaga, a pendência continua no histórico. Com uma resposta cadastrada, a inspeção pode avançar para a próxima tela autorizada.
-
-### Enviar ao portal simulado e conferir o resultado
-
-Em um ambiente simulado, configure `create_app` com `application_page_reader=read_http_application_page` e `application_submitter=submit_simulated_application`, ambos de `app.application_navigation`. O portal apresenta telas de leitura ligadas por `rel="next"` e termina com um formulário `POST` de tipo `multipart/form-data`, com um `action` explícito e um campo de arquivo `curriculo`. O POST reúne as respostas obrigatórias cadastradas para essas telas, identificadas pelo `name` de cada campo, e anexa `curriculo.txt` com o texto das afirmações da versão conferida. O portal simulado confirma o recebimento com HTTP 201 e um valor no cabeçalho `X-Application-Receipt`.
-
-Em `candidatura.jobs`, o registro vincula `application_attempt_id`, `application_resume_version_id` e `application_started_at` antes do POST. Um comprovante recebido preenche `application_receipt` e `application_confirmed_at`. Quando há uma tentativa e esses dois campos estão vazios, a candidatura está sem confirmação. Na próxima varredura, o LangGraph consulta o PostgreSQL durante a triagem e preserva essa tentativa. Se duas varreduras já tiverem selecionado a vaga, o nó de candidatura bloqueia a linha no PostgreSQL e exige `application_attempt_id` vazio antes de registrar a tentativa. Assim, somente a varredura que gravou a tentativa faz o POST. A versão usada pode ser consultada em `candidatura.resume_versions` pelo identificador registrado na tentativa.
-
-Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py` para reproduzir a navegação, as pendências e o encerramento e conferir o anexo e o comprovante. Os casos de perda da resposta verificam a tentativa salva e um único POST recebido pelo portal simulado em dois cenários. Um reinicia a aplicação e coleta a mesma vaga. O outro sobrepõe duas varreduras da mesma vaga.
-
-### Consultar o histórico de vagas
-
-Abra **Histórico de vagas** no painel e clique no cargo para consultar a origem, os motivos registrados na triagem e o resultado da candidatura. Quando houver tentativa de envio, a página mostra a versão do currículo vinculada a ela, o identificador da tentativa e o comprovante recebido do portal, se disponível. A página recupera os mesmos dados ao reiniciar a aplicação.
-
-Para se candidatar, configure o perfil, habilite uma fonte integrada e clique em **Buscar vagas**. Em **Histórico de vagas**, abra uma vaga selecionada, use **Baixar currículo conferido (PDF)** e depois **Abrir anúncio**. Revise o PDF, anexe o arquivo e conclua o envio no portal. O resultado desse envio manual fica no portal.
-
-Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_resume_generation.py -k stay_linked` para verificar a preparação e o download de dois currículos, a abertura do anúncio simulado e a preservação dos PDFs após reiniciar. O cenário usa respostas simuladas do CLI e verifica zero envios ao portal.
-
-Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_application_navigation.py -k panel_reconstructs`. O cenário gera uma candidatura confirmada, uma vaga aguardando análise por pedido de CPF e uma tentativa sem confirmação. O teste percorre os links do painel depois de reiniciar a aplicação e confere o histórico e os envios recebidos pelo portal simulado após uma nova coleta.
+Com o banco de teste configurado, execute `.\\.venv\\Scripts\\python.exe -m pytest tests/test_resume_generation.py` para reproduzir as ações, a conferência, a pausa e a retomada com o CLI e o portal simulados.
 
 ### Agendar a varredura diária
 
@@ -167,7 +136,7 @@ Com o banco de teste configurado, `.\.venv\Scripts\python.exe -m pytest tests/te
 
 Inicie a API com `uvicorn app.main:app` conforme os comandos acima. No menu, habilite **Remote OK** ou **We Work Remotely**, salve e clique em **Buscar vagas**. Consulte as vagas no **Histórico de vagas** ou a resposta de `POST /api/coletas`. Para interromper as consultas a uma fonte, desmarque-a e salve. A próxima busca usa a configuração atual e o histórico mantém as vagas já registradas.
 
-A coleta usa os feeds públicos e guarda o link do anúncio na fonte. O identificador vem de `id` em Remote OK e de `guid` em We Work Remotely. O RSS fornece empresa e cargo juntos em `title` e informa o vencimento em `expires_at`. O leitor ignora itens cujo vencimento já passou. A descrição é gravada como texto para a triagem e a data armazenada é a da coleta. A modalidade fica sem classificação quando o feed não fornece um campo de modalidade. Se a consulta falhar ou o feed estiver inválido, a busca manual retorna HTTP 502 com o nome da fonte e a execução agendada registra a falha.
+A coleta usa os feeds públicos e guarda o link do anúncio na fonte. Em Remote OK, aproveita também o campo `apply_url` quando ele oferece uma URL válida distinta da página do anúncio. O identificador vem de `id` em Remote OK e de `guid` em We Work Remotely. O RSS fornece empresa e cargo juntos em `title` e informa o vencimento em `expires_at`. O leitor ignora itens cujo vencimento já passou. A descrição é gravada como texto para a triagem e a data armazenada é a da coleta. A modalidade fica sem classificação quando o feed não fornece um campo de modalidade. Se a consulta falhar ou o feed estiver inválido, a busca manual retorna HTTP 502 com o nome da fonte e a execução agendada registra a falha.
 
 Em 4 de dezembro de 2026, a consulta GET retornou 100 anúncios em cada feed. A comparação conferiu identificador, cargo, empresa e link de todos os itens, além do texto de uma descrição por fonte. A reprodução dessas respostas pelo endpoint de coleta gravou 200 vagas em um banco temporário e registrou zero tentativas de envio. As instruções dos dois feeds pedem atribuição à origem e preservação dos links. [Remote OK](https://remoteok.com/faq) · [We Work Remotely](https://weworkremotely.com/remote-job-rss-feed)
 
@@ -202,7 +171,7 @@ $env:TEST_DATABASE_URL = 'postgresql://postgres@127.0.0.1:55432/postgres'
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-A suíte verifica a inicialização em banco vazio, as migrações, a coleta nas fontes habilitadas e a triagem de anúncios fictícios. O teste do painel abre a vaga no portal simulado e verifica que há uma única pendência e zero tentativas de envio após reiniciar e coletar novamente. Os testes do adaptador substituem o processo do Codex CLI e rodam sem banco, rede ou consumo de franquia.
+A suíte verifica a inicialização em banco vazio, as migrações, a coleta nas fontes habilitadas e a triagem de anúncios fictícios. Os testes do painel verificam recomendações, links, geração sob demanda e decisões manuais após reinício e nova coleta. O portal simulado registra zero envios da aplicação. Os testes do adaptador substituem o processo do Codex CLI e rodam sem banco, rede ou consumo de franquia.
 
 Ao terminar, encerre o Uvicorn com `Ctrl+C`. Se tiver iniciado a instância isolada, execute `pg_ctl -D $dados -m fast -w stop` no terminal em que definiu `$dados`.
 
@@ -258,19 +227,14 @@ A etapa 03A adota a skill `langchain-build-agent` na revisão `9002566fcf20fb3df
 
 Em outra cópia, peça ao Codex para usar `$skill-installer` com o repositório `langchain-ai/langchain-skills`, a revisão indicada e o projeto como destino.
 
-Abra uma nova sessão do Codex na raiz e invoque `$langchain-build-agent`. Consulte a skill na etapa 04 e volte a usá-la nas etapas 11 e 16. Para revisar a retomada, use dois casos fictícios.
+Abra uma nova sessão do Codex na raiz e invoque $langchain-build-agent. O LangGraph coordena coleta e triagem. A geração sob demanda reutiliza o registro de pausa no PostgreSQL para permitir nova solicitação do mesmo currículo.
 
-- **Currículo interrompido (etapa 11, RNF02).** Após reiniciar, a mesma vaga deve conservar a personalização pendente e poder retomá-la quando houver franquia. Enquanto estiver pendente, o portal simulado deve registrar zero tentativas.
-- **Envio sem confirmação (etapa 16, RF07 e RNF02).** Se o portal simulado recebeu a candidatura e a conexão caiu antes de responder, o histórico deve preservar a tentativa sem confirmação após reiniciar e reencontrar a vaga. O portal deve continuar com exatamente uma tentativa recebida.
+## Fluxo
 
-## Fluxo planejado
-
-1. **Coletar vagas abertas** nas fontes habilitadas e registrar a origem de cada oportunidade.
-2. **Selecionar vagas por aderência**, aplicando primeiro as restrições obrigatórias e depois as preferências e evidências do perfil.
-3. **Adaptar e conferir o currículo**, vinculando cada afirmação às experiências ou aos projetos fornecidos pelo mantenedor.
-4. **Enviar e registrar o resultado.** A aplicação verificará cada destino externo antes de preencher dados. Pedidos de CPF, RG ou outro dado bloqueado, inclusive em campos opcionais, e redirecionamentos para destinos externos sem autorização levarão a vaga para **Vagas para analisar**. O histórico distinguirá envios confirmados de tentativas sem confirmação, que impedirão o reenvio automático.
-
-Os critérios de seleção para o perfil real ainda dependem de decisão do mantenedor.
+1. **Coletar vagas abertas** nas fontes habilitadas e registrar sua origem e seus links.
+2. **Recomendar vagas de alto potencial**, aplicando as restrições e a condição de seleção configurada com base nas evidências do perfil.
+3. **Analisar a vaga** e, se desejar, solicitar um currículo com afirmações conferidas.
+4. **Registrar a decisão** de descarte ou de candidatura concluída no portal.
 
 ## Arquitetura
 
@@ -279,7 +243,7 @@ Os critérios de seleção para o perfil real ainda dependem de decisão do mant
 | Python, FastAPI e Uvicorn | Executam a API local. |
 | PostgreSQL e Psycopg | Inicializam o esquema e armazenam configurações, vagas, resultados da triagem e versões dos currículos. |
 | pytest | Verifica a inicialização, as migrações, a persistência das configurações, a coleta e a triagem simulada com PostgreSQL local. |
-| LangGraph e Pydantic | Coordenam a coleta, a triagem e a geração de currículos e validam a estrutura dos dados. |
+| LangGraph e Pydantic | Coordenam a coleta e a triagem e validam a estrutura dos dados e dos currículos. |
 | Codex CLI | O adaptador envia tarefas estruturadas para a triagem por aderência e a personalização do currículo, com login pelo ChatGPT. |
 
 O escopo detalhado, os critérios de aceite e a ordem das entregas são mantidos localmente em `docs/escopo.md`, `docs/requisitos.md` e `docs/roteiro-de-implementacao.md`.

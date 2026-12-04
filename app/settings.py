@@ -1,12 +1,11 @@
 from enum import StrEnum
 from typing import Annotated
+from unicodedata import normalize
 
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
-
-from app.application_form import question_key
 
 
 class JobSource(StrEnum):
@@ -39,7 +38,7 @@ class Settings(BaseModel):
 
     enabled_sources: list[JobSource]
     blocked_data: list[str]
-    authorized_destinations: list[str]
+    authorized_destinations: list[str] = Field(default_factory=list)
     requirements: list[str]
     preferences: list[str]
     application_answers: list[ApplicationAnswer] = Field(default_factory=list)
@@ -47,7 +46,8 @@ class Settings(BaseModel):
     @field_validator("application_answers")
     @classmethod
     def require_unique_questions(cls, answers: list[ApplicationAnswer]) -> list[ApplicationAnswer]:
-        if len({question_key(entry.question) for entry in answers}) != len(answers):
+        questions = {normalize("NFC", " ".join(entry.question.split()).casefold()) for entry in answers}
+        if len(questions) != len(answers):
             raise ValueError("Cadastre uma única resposta por pergunta.")
         return answers
 
@@ -70,6 +70,7 @@ def read_settings(database_url: str) -> Settings:
 
 def write_settings(database_url: str, settings: Settings) -> None:
     values = settings.model_dump(mode="json", exclude_unset=True)
+    values.setdefault("authorized_destinations", None)
     answers = values.get("application_answers")
     values["application_answers"] = Jsonb(answers) if answers is not None else None
     with psycopg.connect(database_url, connect_timeout=5) as connection:
@@ -78,7 +79,7 @@ def write_settings(database_url: str, settings: Settings) -> None:
             UPDATE candidatura.settings
             SET enabled_sources = %(enabled_sources)s,
                 blocked_data = %(blocked_data)s,
-                authorized_destinations = %(authorized_destinations)s,
+                authorized_destinations = COALESCE(%(authorized_destinations)s, authorized_destinations),
                 requirements = %(requirements)s,
                 preferences = %(preferences)s,
                 application_answers = COALESCE(%(application_answers)s, application_answers)

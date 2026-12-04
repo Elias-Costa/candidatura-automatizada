@@ -1,4 +1,3 @@
-import json
 from datetime import time
 from html import escape
 from pathlib import Path
@@ -8,8 +7,9 @@ from fastapi import APIRouter, Request, Response, status
 from fastapi.responses import HTMLResponse
 
 from app.collection_schedule import read_last_daily_collection
-from app.review_queue import is_openable_job_link, read_review_jobs
+from app.review_queue import is_openable_job_link, job_query, read_recommended_jobs, read_review_jobs
 from app.settings import JobSource, Settings, read_settings, write_settings
+from app.triage import has_remote_work_criterion
 
 router = APIRouter()
 menu_template = Template(Path(__file__).with_name("settings.html").read_text(encoding="utf-8"))
@@ -49,6 +49,8 @@ def _daily_collection_summary(database_url: str, daily_time: time | None) -> str
 def settings_menu(request: Request) -> HTMLResponse:
     database_url = request.app.state.database_url
     settings = read_settings(database_url)
+    # Leia o resultado antes das vagas para que uma varredura concluída já apareça nas listas.
+    daily_collection = _daily_collection_summary(database_url, request.app.state.daily_collection_time)
     source_options = []
     for source in JobSource:
         label = escape(source.value)
@@ -73,20 +75,36 @@ def settings_menu(request: Request) -> HTMLResponse:
         else '<p class="empty-state">Nenhuma vaga aguardando análise.</p>'
     )
 
+    recommended_items = []
+    for job in read_recommended_jobs(database_url, has_remote_work_criterion(settings.preferences)):
+        query = escape(job_query(job.source, job.external_id))
+        links = []
+        if job.application_link and is_openable_job_link(job.application_link):
+            links.append(f'<a href="{escape(job.application_link)}">Abrir candidatura</a>')
+        if is_openable_job_link(job.link):
+            links.append(f'<a href="{escape(job.link)}">Abrir anúncio</a>')
+        recommended_items.append(
+            f'<li><h3><a href="/historico/vaga?{query}">{escape(job.title)}</a></h3>'
+            f"<p>{escape(job.company)} · {escape(job.source.value)}</p>"
+            f"<p>{escape(job.reason)}</p>"
+            + (f'<p>{" ".join(links)}</p>' if links else "")
+            + "</li>"
+        )
+    recommendations = (
+        f'<ul class="review-list">{"".join(recommended_items)}</ul>'
+        if recommended_items
+        else '<p class="empty-state">Nenhuma vaga recomendada para analisar.</p>'
+    )
+
     return HTMLResponse(
         menu_template.substitute(
             source_options="\n".join(source_options),
             blocked_data=escape("\n".join(settings.blocked_data)),
-            authorized_destinations=escape("\n".join(settings.authorized_destinations)),
             requirements=escape("\n".join(settings.requirements)),
             preferences=escape("\n".join(settings.preferences)),
-            application_answers=escape(json.dumps(
-                [entry.model_dump() for entry in settings.application_answers], ensure_ascii=False
-            )),
-            daily_collection=_daily_collection_summary(
-                database_url, request.app.state.daily_collection_time
-            ),
+            daily_collection=daily_collection,
             review_queue=review_queue,
+            recommendations=recommendations,
         ),
         headers={"Cache-Control": "no-store"},
     )

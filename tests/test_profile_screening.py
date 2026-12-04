@@ -8,7 +8,6 @@ from app import profile_screening, resume_generation
 from app.collection import SourceJob
 from app.main import create_app
 from app.profile_screening import ProfileAssessment, ProfileScreening
-from app.resume_generation import ResumeClaim, ResumeReview
 from app.settings import JobSource
 from app.triage import WorkMode
 
@@ -74,19 +73,10 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
         }), strict=True)
 
     monkeypatch.setattr(profile_screening, "run_codex", fake_cli)
-    generated = []
+    def unexpected_resume(*_args):
+        pytest.fail("A coleta tentou gerar um currículo.")
 
-    def fake_resume_cli(prompt, response_model):
-        payload = json.loads(prompt.split("\n\n", 1)[1])
-        if response_model is ResumeReview:
-            return ResumeReview(reviews=[{"number": 1, "faithful": True}])
-        generated.append(payload["vaga"]["description"])
-        return response_model(claims=[ResumeClaim(
-            text="Desenvolveu APIs com Python.",
-            evidence=PROFILE_EXCERPT,
-        )])
-
-    monkeypatch.setattr(resume_generation, "run_codex", fake_resume_cli)
+    monkeypatch.setattr(resume_generation, "run_codex", unexpected_resume)
     expected = [
         (JobSource.PROGRAMATHOR, job.external_id, *decisions[job.description])
         for job in (generic_job, java_job, python_job)
@@ -98,13 +88,15 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
 
     with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
         assert client.put("/api/configuracoes", json=SETTINGS).status_code == 204
-        assert client.post("/api/coletas").status_code == 200
+        response = client.post("/api/coletas")
+        assert response.status_code == 200
+        assert [job["external_id"] for job in response.json()["recommended_jobs"]] == ["python"]
         assert calls == [python_job.description, java_job.description, generic_job.description]
-        assert generated == [python_job.description]
         panel = client.get("/").text
         assert panel.count(generic_job.link) == 1
         assert decisions[generic_job.description][1] in panel
-        assert all(job.link not in panel for job in (python_job, java_job, hybrid_job))
+        assert python_job.link in panel
+        assert all(job.link not in panel for job in (java_job, hybrid_job))
 
     with psycopg.connect(empty_database) as connection:
         assert connection.execute(assessments_query).fetchall() == expected
@@ -122,7 +114,6 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
         assert response.status_code == 303
         assert client.get("/").text == panel
         assert generic_job.description not in calls
-        assert generated == [python_job.description]
 
     with psycopg.connect(empty_database) as connection:
         assert connection.execute(assessments_query).fetchall() == expected
