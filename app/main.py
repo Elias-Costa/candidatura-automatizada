@@ -20,6 +20,7 @@ from app.collection import CollectionResult, SourceReader, collect_jobs
 from app.collection_schedule import read_daily_time, wait_for_daily_collections
 from app.database import initialize_database, read_schema_version
 from app.job_history import router as job_history
+from app.public_sources import SourceReadError, read_remote_ok, read_we_work_remotely
 from app.profile_screening import ProfileScreening
 from app.resume_generation import ResumeVersion, read_resume_version
 from app.settings import JobSource
@@ -85,7 +86,7 @@ def run_collection(request: Request) -> CollectionResult:
         return _collect(request.app)
     except CodexUsageLimitError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
-    except (CodexCliError, ApplicationNavigationError) as error:
+    except (CodexCliError, ApplicationNavigationError, SourceReadError) as error:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
 
 
@@ -124,4 +125,7 @@ def create_app(
     return app
 
 
-app = create_app()
+app = create_app(source_readers={
+    JobSource.REMOTE_OK: read_remote_ok,
+    JobSource.WE_WORK_REMOTELY: read_we_work_remotely,
+})
