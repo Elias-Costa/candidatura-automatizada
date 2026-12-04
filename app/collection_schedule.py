@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg.rows import dict_row
 from pydantic import BaseModel
 
-from app.codex_cli import CodexUsageLimitError
+from app.codex_cli import CodexUsagePausedError
 from app.collection import CollectionResult
 from app.settings import JobSource
 
@@ -62,7 +62,7 @@ def run_daily_collection(
     new_job_count = None
     try:
         result = collect()
-    except CodexUsageLimitError:
+    except CodexUsagePausedError:
         status = "paused"
     except Exception:
         logger.exception("Falha na varredura agendada de %s", local_date)

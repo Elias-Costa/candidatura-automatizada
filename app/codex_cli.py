@@ -2,15 +2,22 @@ import json
 import os
 import shutil
 import subprocess
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from queue import Empty, Queue
 from tempfile import TemporaryDirectory
-from typing import TypeVar
+from threading import Thread
+from time import monotonic
+from typing import TextIO, TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 
 ResponseModel = TypeVar("ResponseModel", bound=BaseModel)
 AUTH_STORE = 'cli_auth_credentials_store="auto"'
+CHATGPT_URL = 'chatgpt_base_url="https://chatgpt.com/backend-api/"'
+ACCOUNT_CHECK_TIMEOUT = 10
+ACCOUNT_CHECK_FAILED = "Não foi possível confirmar a franquia e os créditos pelo Codex CLI."
 AUTH_AND_PROVIDER_OVERRIDES = {
     "CODEX_ACCESS_TOKEN",
     "CODEX_API_KEY",
@@ -23,8 +30,110 @@ class CodexCliError(RuntimeError):
     """A chamada ao Codex CLI não produziu uma resposta utilizável."""
 
 
-class CodexUsageLimitError(CodexCliError):
+class CodexUsagePausedError(CodexCliError):
+    """A chamada fica pendente até que a aplicação possa usar a franquia incluída."""
+
+
+class CodexUsageLimitError(CodexUsagePausedError):
     """O Codex CLI informou que atingiu o limite de uso."""
+
+
+class _CreditsSnapshot(BaseModel):
+    has_credits: bool = Field(alias="hasCredits")
+    unlimited: bool
+    balance: str | None = None
+
+
+class _RateLimits(BaseModel):
+    credits: _CreditsSnapshot | None = None
+
+
+class _AccountUsage(BaseModel):
+    ordinary_usage_allowed: bool | None = Field(default=None, alias="ordinaryUsageAllowed")
+    rate_limits: _RateLimits = Field(alias="rateLimits")
+
+    def require_included_usage(self) -> None:
+        if self.ordinary_usage_allowed is False:
+            raise CodexUsageLimitError("A franquia incluída do Codex está indisponível no momento.")
+        credits = self.rate_limits.credits
+        if self.ordinary_usage_allowed is None or credits is None:
+            raise CodexUsagePausedError(ACCOUNT_CHECK_FAILED)
+        if credits.has_credits or credits.unlimited:
+            raise CodexUsagePausedError("A execução está pausada porque a conta tem créditos disponíveis.")
+        if credits.balance is not None:
+            try:
+                zero_balance = Decimal(credits.balance) == 0
+            except InvalidOperation:
+                zero_balance = False
+            if not zero_balance:
+                raise CodexUsagePausedError(
+                    "A execução está pausada porque o saldo de créditos não foi confirmado como zero."
+                )
+
+
+def _read_rpc_lines(stream: TextIO, replies: Queue[str | None]) -> None:
+    try:
+        for line in stream:
+            replies.put(line)
+    finally:
+        replies.put(None)
+
+
+def _rpc_result(replies: Queue[str | None], request_id: int) -> dict:
+    deadline = monotonic() + ACCOUNT_CHECK_TIMEOUT
+    while (remaining := deadline - monotonic()) > 0:
+        try:
+            line = replies.get(timeout=remaining)
+            if line is None:
+                break
+            reply = json.loads(line)
+        except (Empty, json.JSONDecodeError):
+            break
+        if not isinstance(reply, dict):
+            break
+        if reply.get("id") == request_id:
+            result = reply.get("result")
+            if "error" not in reply and isinstance(result, dict):
+                return result
+            break
+    raise CodexUsagePausedError(ACCOUNT_CHECK_FAILED)
+
+
+def _read_account_usage(executable: str, directory: Path, env: dict[str, str]) -> _AccountUsage:
+    temporary_state = json.dumps(directory.as_posix())
+    command = [
+        executable, "app-server", "--listen", "stdio://", "-c", AUTH_STORE, "-c", CHATGPT_URL,
+        "-c", f"sqlite_home={temporary_state}", "-c", f"log_dir={temporary_state}",
+    ]
+    replies: Queue[str | None] = Queue()
+    requests = (
+        {"method": "initialize", "id": 1, "params": {
+            "clientInfo": {"name": "candidatura_automatizada", "version": "1.0"},
+        }},
+        {"method": "initialized", "params": {}},
+        {"method": "account/rateLimits/read", "id": 2, "params": {"excludeResetCreditDetails": True}},
+    )
+    try:
+        with subprocess.Popen(
+            command, cwd=directory, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace",
+        ) as process:
+            assert process.stdin is not None and process.stdout is not None
+            reader = Thread(target=_read_rpc_lines, args=(process.stdout, replies), daemon=True)
+            reader.start()
+            try:
+                for request in requests:
+                    process.stdin.write(json.dumps(request) + "\n")
+                    process.stdin.flush()
+                    if "id" in request:
+                        result = _rpc_result(replies, request["id"])
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                reader.join(timeout=1)
+        return _AccountUsage.model_validate(result, strict=True)
+    except (OSError, ValidationError):
+        raise CodexUsagePausedError(ACCOUNT_CHECK_FAILED) from None
 
 
 def _usage_limit_reported(events: str) -> bool:
@@ -92,6 +201,7 @@ def run_codex(prompt: str, response_model: type[ResponseModel]) -> ResponseModel
         schema = directory / "schema.json"
         output = directory / "response.json"
         schema.write_text(json.dumps(response_model.model_json_schema()), encoding="utf-8")
+        _read_account_usage(executable, directory, env).require_included_usage()
         result = _run(
             [
                 executable,
@@ -99,6 +209,7 @@ def run_codex(prompt: str, response_model: type[ResponseModel]) -> ResponseModel
                 "exec",
                 "--ignore-user-config",
                 "-c", AUTH_STORE,
+                "-c", CHATGPT_URL,
                 "--sandbox", "read-only",
                 "--ephemeral",
                 "--skip-git-repo-check",

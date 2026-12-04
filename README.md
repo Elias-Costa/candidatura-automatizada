@@ -113,7 +113,7 @@ Quando você solicita a geração, o Codex CLI usa a descrição da vaga e os tr
 
 A consulta `GET /api/curriculos?source=Programathor&external_id=id-da-vaga` retorna `version_id`, as afirmações com suas evidências e `fidelity_checked`. Quando ainda não há versão, retorna HTTP 404. Versões antigas que aguardam conferência mantêm seu identificador e passam pela conferência ao solicitar geração.
 
-Se o CLI atingir o limite durante a geração ou a conferência, a solicitação retorna HTTP 503. A primeira pausa fica registrada no PostgreSQL. Quando a franquia voltar, use **Gerar currículo personalizado** na mesma vaga para tentar novamente.
+Se a checagem de uso pausar a geração ou a conferência, a solicitação retorna HTTP 503. A primeira pausa fica registrada no PostgreSQL. Quando a conta voltar a atender às condições de uso, use **Gerar currículo personalizado** na mesma vaga para tentar novamente.
 
 Com o banco de teste configurado, execute `.\\.venv\\Scripts\\python.exe -m pytest tests/test_resume_generation.py` para reproduzir as ações, a conferência, a pausa e a retomada com o CLI e o portal simulados.
 
@@ -177,7 +177,9 @@ Ao terminar, encerre o Uvicorn com `Ctrl+C`. Se tiver iniciado a instância isol
 
 ## Adaptador do Codex CLI
 
-`app.codex_cli.run_codex` localiza o executável oficial no `PATH`, verifica o login pelo ChatGPT e envia a tarefa pela entrada padrão do `codex exec`. O chamador fornece o modelo Pydantic que define o esquema do resultado. O adaptador valida o arquivo com a resposta final e interrompe a chamada com `CodexCliError` se o processo falhar ou a resposta for inválida.
+`app.codex_cli.run_codex` localiza o executável oficial no `PATH` e verifica o login pelo ChatGPT. Antes de cada tarefa de aderência, geração ou conferência, consulta `account/rateLimits/read` pelo Codex App Server. A tarefa só segue para `codex exec` quando `ordinaryUsageAllowed` confirma franquia disponível e o serviço confirma ausência de créditos utilizáveis. Saldo disponível, resposta ausente ou dados inconclusivos deixam a tarefa pendente. [Protocolo do Codex CLI 0.173.0-alpha.4.1](https://github.com/openai/codex/blob/rust-v0.173.0-alpha.4.1/codex-rs/app-server-protocol/schema/json/v2/GetAccountRateLimitsResponse.json)
+
+O chamador fornece o modelo Pydantic que define o esquema do resultado. O adaptador envia a tarefa pela entrada padrão e valida o arquivo com a resposta final. Se o processo falhar ou a resposta for inválida, o adaptador interrompe a chamada.
 
 Para repetir o ensaio da etapa 07, autentique o CLI pelo ChatGPT e confirme, em **Uso**, que há franquia incluída disponível e que o saldo de créditos extras está zerado. Execute o exemplo no PowerShell, a partir da raiz do projeto.
 
@@ -207,11 +209,11 @@ print(resposta.model_dump_json())
 '@ | .\.venv\Scripts\python.exe -
 ```
 
-Em 3 de dezembro de 2026, o ensaio pelo adaptador com o CLI oficial `0.173.0-alpha.4.1` retornou os dois campos esperados. A consulta de uso indicou franquia disponível e saldo extra zero.
+Em 3 de dezembro de 2026, o ensaio pelo adaptador com o CLI oficial `0.173.0-alpha.4.1` retornou os dois campos esperados com franquia disponível e saldo extra zero. Em 4 de dezembro de 2026, a consulta de leitura implementada no adaptador também confirmou franquia disponível e ausência de créditos utilizáveis no CLI oficial, sem iniciar `codex exec`.
 
-A etapa 11 testa a pausa e a retomada após reinício com o CLI simulado, PostgreSQL local e zero envios ao portal simulado. O evento usado na simulação segue o código-fonte da versão instalada. A confirmação de esgotamento no CLI oficial com saldo extra zero segue pendente. [Eventos de falha do Codex CLI 0.173.0-alpha.4.1](https://raw.githubusercontent.com/openai/codex/rust-v0.173.0-alpha.4.1/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L521-L540)
+**Pausa da aplicação.** Com o CLI simulado, a tarefa fica pendente quando a consulta indica franquia indisponível ou quando o CLI informa esgotamento durante geração ou conferência. Os testes confirmam retomada após reinício, histórico preservado e zero envios ao portal simulado. A resposta do CLI oficial com a franquia efetivamente esgotada e saldo extra zero segue pendente de observação. [Eventos de falha do Codex CLI 0.173.0-alpha.4.1](https://raw.githubusercontent.com/openai/codex/rust-v0.173.0-alpha.4.1/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L521-L540)
 
-A proteção do saldo pago também aguarda evidência própria. Segundo a documentação da OpenAI, o Codex pode usar créditos automaticamente depois que a franquia termina. O uso automático da aplicação em conta com saldo pago aguarda uma proteção verificável. [Regras de créditos do ChatGPT](https://help.openai.com/en/articles/12642688-using-credits-for-flexible-usage-in-chatgpt-personal-plans)
+**Proteção do saldo pago.** Os testes simulados verificam que um saldo disponível bloqueia `codex exec` antes de enviar a tarefa, inclusive quando o saldo aparece entre a geração e a conferência. A consulta retrata o momento em que foi feita. Se créditos forem acrescentados depois da leitura ou durante a tarefa, a proteção dependerá de um bloqueio no serviço, pois o Codex pode recorrer automaticamente ao saldo após a franquia. O uso automático de uma conta com créditos permanece pendente de aceite. [Regras de créditos do ChatGPT](https://help.openai.com/en/articles/12642688-using-credits-for-flexible-usage-in-chatgpt-personal-plans)
 
 ## Checagem de Python no Codex
 

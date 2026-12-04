@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel
 
-from app.codex_cli import CodexCliError, CodexUsageLimitError
+from app.codex_cli import CodexCliError, CodexUsagePausedError
 from app.collection import CollectedJob
 from app.resume_generation import ResumeClaim, generate_resume, read_resume_version
 from app.resume_pdf import render_resume_pdf
@@ -267,7 +267,7 @@ def request_resume(request: Request, source: JobSource, external_id: str) -> Red
     job = CollectedJob.model_validate(row)
     try:
         generate_resume(database_url, job, screening.evidence)
-    except CodexUsageLimitError as error:
+    except CodexUsagePausedError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
     except CodexCliError as error:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error

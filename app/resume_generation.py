@@ -9,7 +9,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.codex_cli import CodexCliError, CodexUsageLimitError, run_codex
+from app.codex_cli import CodexCliError, CodexUsagePausedError, run_codex
 from app.profile_screening import NonEmptyText
 from app.settings import JobSource
 
@@ -131,7 +131,7 @@ def generate_resume(database_url: str, job: CollectedJob, evidence: tuple[str, .
             else:
                 draft = ResumeDraft.model_validate({"claims": candidate["claims"]})
             check_resume_fidelity(draft, evidence)
-        except CodexUsageLimitError:
+        except CodexUsagePausedError:
             connection.execute(
                 """
                 UPDATE candidatura.jobs

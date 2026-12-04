@@ -27,7 +27,7 @@ def _daily_collection_summary(database_url: str, daily_time: time | None) -> str
     started_at = last_run.started_at.astimezone().strftime("%d/%m/%Y às %H:%M")
     messages = {
         "started": "Execução sem resultado registrado.",
-        "paused": "Pausada por limite de uso do Codex.",
+        "paused": "Pausada pelas condições de uso do Codex.",
         "failed": "Falha durante a varredura. Consulte o registro da aplicação.",
     }
     if last_run.status == "completed":

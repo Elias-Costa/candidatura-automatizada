@@ -1,6 +1,8 @@
 import json
 import subprocess
+from io import StringIO
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from pydantic import BaseModel, ConfigDict
@@ -24,6 +26,8 @@ VALID_OUTPUT = {
     "cargo": "Pessoa desenvolvedora Python",
     "evidencia": "Desenvolveu uma API em Python.",
 }
+NO_CREDITS = {"hasCredits": False, "unlimited": False, "balance": "0.00"}
+AVAILABLE_USAGE = {"ordinaryUsageAllowed": True, "rateLimits": {"credits": NO_CREDITS}}
 
 
 @pytest.fixture
@@ -39,6 +43,7 @@ def simulate_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         exit_code: int = 0,
         times_out: bool = False,
         events: str = "",
+        account_reply: dict | str = {"id": 2, "result": AVAILABLE_USAGE},
     ) -> list[list[str]]:
         calls = []
 
@@ -57,6 +62,7 @@ def simulate_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             assert "--ignore-user-config" in command
             assert "--ephemeral" in command
             assert "--json" in command
+            assert codex_cli.CHATGPT_URL in command
             assert command[command.index("--sandbox") + 1] == "read-only"
             assert command[command.index("-a") + 1] == "never"
             assert calls[0][2] == command[command.index("-c") + 1]
@@ -70,7 +76,31 @@ def simulate_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
                 output.write_text(answer, encoding="utf-8")
             return subprocess.CompletedProcess(command, exit_code, events, "")
 
+        def start_app_server(command, *, cwd, env, stdin, stdout, stderr, encoding, errors):
+            calls.append(command)
+            assert command[0] == executable and command[1] == "app-server"
+            assert codex_cli.AUTH_STORE in command and codex_cli.CHATGPT_URL in command
+            assert (stdin, stdout, stderr) == (subprocess.PIPE, subprocess.PIPE, subprocess.DEVNULL)
+            assert not codex_cli.AUTH_AND_PROVIDER_OVERRIDES.intersection(env)
+            process = MagicMock()
+            process.stdin = StringIO()
+            reply = account_reply if isinstance(account_reply, str) else json.dumps(account_reply)
+            process.stdout = StringIO('{"id":1,"result":{}}\n' + reply + "\n")
+            process.__enter__.return_value = process
+            process.poll.return_value = None
+
+            def closed(*_args):
+                sent = [json.loads(line) for line in process.stdin.getvalue().splitlines()]
+                assert [message["method"] for message in sent] == [
+                    "initialize", "initialized", "account/rateLimits/read",
+                ]
+                process.kill.assert_called_once_with()
+
+            process.__exit__.side_effect = closed
+            return process
+
         monkeypatch.setattr(codex_cli.subprocess, "run", run)
+        monkeypatch.setattr(codex_cli.subprocess, "Popen", start_app_server)
         return calls
 
     return simulate
@@ -84,8 +114,9 @@ def test_returns_typed_answer_from_the_fake_cli(simulate_cli, monkeypatch: pytes
     calls = simulate_cli()
 
     assert codex_cli.run_codex(PROMPT, Evidence) == Evidence(**VALID_OUTPUT)
-    assert len(calls) == 2
-    output = Path(calls[1][calls[1].index("--output-last-message") + 1])
+    assert len(calls) == 3
+    execution = calls[-1]
+    output = Path(execution[execution.index("--output-last-message") + 1])
     assert not output.parent.exists()
 
 
@@ -109,7 +140,7 @@ def test_rejects_even_a_valid_answer_if_the_fake_cli_fails(simulate_cli):
 
     with pytest.raises(codex_cli.CodexCliError, match="código 1"):
         codex_cli.run_codex(PROMPT, Evidence)
-    assert len(calls) == 2
+    assert len(calls) == 3
 
 
 @pytest.mark.parametrize("message", [
@@ -143,7 +174,7 @@ def test_interrupts_when_the_fake_cli_times_out(simulate_cli):
 
     with pytest.raises(codex_cli.CodexCliError, match="tempo limite"):
         codex_cli.run_codex(PROMPT, Evidence)
-    assert len(calls) == 2
+    assert len(calls) == 3
 
 
 @pytest.mark.parametrize(
@@ -156,3 +187,44 @@ def test_requires_chatgpt_login_before_sending_the_prompt(simulate_cli, login: s
     with pytest.raises(codex_cli.CodexCliError, match="conta ChatGPT"):
         codex_cli.run_codex(PROMPT, Evidence)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("credits", [NO_CREDITS, {"hasCredits": True, "unlimited": False, "balance": "10"}])
+def test_pauses_before_exec_when_included_usage_is_unavailable(simulate_cli, credits):
+    calls = simulate_cli(account_reply={"id": 2, "result": {
+        "ordinaryUsageAllowed": False, "rateLimits": {"credits": credits},
+    }})
+
+    with pytest.raises(codex_cli.CodexUsageLimitError, match="franquia incluída do Codex está indisponível"):
+        codex_cli.run_codex(PROMPT, Evidence)
+    assert len(calls) == 2 and calls[-1][1] == "app-server"
+
+
+@pytest.mark.parametrize("credits", [
+    {"hasCredits": True, "unlimited": False, "balance": "10"},
+    {"hasCredits": False, "unlimited": True},
+    {"hasCredits": False, "unlimited": False, "balance": "10"},
+])
+def test_blocks_exec_if_credits_are_available_even_with_included_usage(simulate_cli, credits):
+    calls = simulate_cli(account_reply={"id": 2, "result": {
+        "ordinaryUsageAllowed": True, "rateLimits": {"credits": credits},
+    }})
+
+    with pytest.raises(codex_cli.CodexUsagePausedError, match="créditos"):
+        codex_cli.run_codex(PROMPT, Evidence)
+    assert len(calls) == 2 and calls[-1][1] == "app-server"
+
+
+@pytest.mark.parametrize("reply", [
+    {"id": 2, "result": {"ordinaryUsageAllowed": None, "rateLimits": {"credits": NO_CREDITS}}},
+    {"id": 2, "result": {"ordinaryUsageAllowed": True, "rateLimits": {"credits": None}}},
+    {"id": 2, "result": {"ordinaryUsageAllowed": "true", "rateLimits": {"credits": NO_CREDITS}}},
+    {"id": 2, "error": {"code": -32603, "message": "Não foi possível consultar."}},
+    "resposta inválida",
+])
+def test_blocks_exec_without_a_verifiable_account_response(simulate_cli, reply):
+    calls = simulate_cli(account_reply=reply)
+
+    with pytest.raises(codex_cli.CodexUsagePausedError, match="Não foi possível confirmar"):
+        codex_cli.run_codex(PROMPT, Evidence)
+    assert len(calls) == 2 and calls[-1][1] == "app-server"

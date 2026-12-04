@@ -63,7 +63,15 @@ def exhausted_at() -> set[type[ResumeDraft] | type[ResumeReview]]:
 
 
 @pytest.fixture
-def simulated_cli(monkeypatch, exhausted_at):
+def usage_response() -> dict:
+    return {
+        "ordinaryUsageAllowed": True,
+        "rateLimits": {"credits": {"hasCredits": False, "unlimited": False, "balance": "0"}},
+    }
+
+
+@pytest.fixture
+def simulated_cli(monkeypatch, exhausted_at, usage_response):
     def assess(prompt: str, model: type[ProfileAssessment]) -> ProfileAssessment:
         inputs = json.loads(prompt.split("\n\n", 1)[1])
         excerpt = CLAIMS[inputs["vaga"]["title"]]["evidence"]
@@ -115,6 +123,7 @@ def simulated_cli(monkeypatch, exhausted_at):
     monkeypatch.setattr(profile_screening, "run_codex", assess)
     monkeypatch.setattr(codex_cli.shutil, "which", lambda _name: "codex-simulado")
     monkeypatch.setattr(codex_cli.subprocess, "run", run)
+    monkeypatch.setattr(codex_cli, "_read_account_usage", lambda *_: codex_cli._AccountUsage.model_validate(usage_response))
     return drafts, reviews, draft_calls, review_calls
 
 
@@ -322,9 +331,14 @@ def test_invalid_draft_is_rejected_and_can_be_generated_again_after_restart(
     assert review_calls == [((valid_claim["text"], valid_claim["evidence"]),)]
 
 
-@pytest.mark.parametrize("stage", [ResumeDraft, ResumeReview], ids=["draft", "fidelity"])
+@pytest.mark.parametrize(("stage", "pause_detail", "draft_attempts", "review_attempts"), [
+    (ResumeDraft, "franquia de uso está esgotada", 3, 1),
+    (ResumeReview, "franquia de uso está esgotada", 3, 3),
+    (None, "franquia incluída do Codex está indisponível", 1, 1),
+], ids=["draft", "fidelity", "before-exec"])
 def test_resume_recovers_from_usage_exhaustion_after_restart(
-    empty_database, monkeypatch, simulated_cli, exhausted_at, simulated_portal, stage,
+    empty_database, monkeypatch, simulated_cli, exhausted_at, simulated_portal, usage_response,
+    stage, pause_detail, draft_attempts, review_attempts,
 ):
     monkeypatch.setenv("DATABASE_URL", empty_database)
     _, _, draft_calls, review_calls = simulated_cli
@@ -332,7 +346,10 @@ def test_resume_recovers_from_usage_exhaustion_after_restart(
     job = API_JOB.model_copy(update={"link": link})
     source = JobSource.PROGRAMATHOR
     readers = {source: lambda: [job]}
-    exhausted_at.add(stage)
+    if stage is None:
+        usage_response["ordinaryUsageAllowed"] = False
+    else:
+        exhausted_at.add(stage)
 
     with psycopg.connect(empty_database, autocommit=True, row_factory=dict_row) as connection:
         history_query = """
@@ -348,7 +365,7 @@ def test_resume_recovers_from_usage_exhaustion_after_restart(
             assert client.post("/api/coletas").status_code == 200
             response = request_version(client, source, job.external_id)
             assert response.status_code == 503, response.text
-            assert "franquia de uso está esgotada" in response.json()["detail"]
+            assert pause_detail in response.json()["detail"]
             assert fetch_version(client, source, job.external_id).status_code == 404
 
         [paused] = connection.execute(history_query).fetchall()
@@ -368,6 +385,7 @@ def test_resume_recovers_from_usage_exhaustion_after_restart(
             assert portal_requests == []
 
             exhausted_at.clear()
+            usage_response["ordinaryUsageAllowed"] = True
             retry = request_version(client, source, job.external_id)
             assert retry.status_code == 303, retry.text
             version = fetch_version(client, source, job.external_id)
@@ -386,10 +404,41 @@ def test_resume_recovers_from_usage_exhaustion_after_restart(
             "fidelity_checked": True,
         }
 
-    assert draft_calls == [job.title] * 3
+    assert draft_calls == [job.title] * draft_attempts
     claim = CLAIMS[job.title]
-    assert review_calls == [((claim["text"], claim["evidence"]),)] * (3 if stage is ResumeReview else 1)
+    assert review_calls == [((claim["text"], claim["evidence"]),)] * review_attempts
     assert portal_requests == []
+
+
+def test_fidelity_check_pauses_when_credits_appear_after_drafting(
+    empty_database, monkeypatch, simulated_cli, simulated_portal, usage_response,
+):
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    _, _, draft_calls, review_calls = simulated_cli
+    link, portal_requests = simulated_portal
+    job = API_JOB.model_copy(update={"link": link})
+    source = JobSource.PROGRAMATHOR
+
+    def read_usage(*_args):
+        if draft_calls:
+            usage_response["rateLimits"]["credits"] = {"hasCredits": True, "unlimited": False, "balance": "10"}
+        return codex_cli._AccountUsage.model_validate(usage_response)
+
+    monkeypatch.setattr(codex_cli, "_read_account_usage", read_usage)
+    with TestClient(create_app(source_readers={source: lambda: [job]}, profile_screening=SCREENING)) as client:
+        configure_sources(client, source)
+        assert client.post("/api/coletas").status_code == 200
+        response = request_version(client, source, job.external_id)
+        assert response.status_code == 503
+        assert "créditos disponíveis" in response.json()["detail"]
+        assert fetch_version(client, source, job.external_id).status_code == 404
+
+    assert draft_calls == [job.title]
+    assert review_calls == portal_requests == []
+    with psycopg.connect(empty_database) as connection:
+        assert connection.execute(
+            "SELECT resume_usage_paused_at IS NOT NULL, application_attempt_id FROM candidatura.jobs"
+        ).fetchone() == (True, None)
 
 
 @pytest.mark.parametrize(
