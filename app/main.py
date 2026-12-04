@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import psycopg
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import RedirectResponse
 
 from app.collection import CollectionResult, SourceReader, collect_jobs
 from app.database import initialize_database, read_schema_version
@@ -45,11 +46,17 @@ def run_collection(request: Request) -> CollectionResult:
     return collect_jobs(request.app.state.database_url, request.app.state.source_readers)
 
 
+def collect_from_panel(request: Request) -> RedirectResponse:
+    run_collection(request)
+    return RedirectResponse("/#vagas-para-analisar", status_code=status.HTTP_303_SEE_OTHER)
+
+
 def create_app(*, source_readers: Mapping[JobSource, SourceReader] | None = None) -> FastAPI:
     app = FastAPI(title="Candidatura automatizada", lifespan=lifespan)
     app.state.source_readers = dict(source_readers or {})
     app.add_api_route("/health", health, methods=["GET"])
     app.add_api_route("/api/coletas", run_collection, methods=["POST"])
+    app.add_api_route("/coletas", collect_from_panel, methods=["POST"], include_in_schema=False)
     app.include_router(settings_menu)
     return app
 

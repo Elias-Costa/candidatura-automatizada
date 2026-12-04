@@ -4,9 +4,9 @@ Projeto pessoal para buscar vagas diariamente, selecionar oportunidades compatí
 
 ## Estado do projeto
 
-O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL, oferece um menu para editar as configurações e permite demonstrar a coleta e a triagem de dados bloqueados em uma fonte simulada. A rota `GET /health` consulta a versão registrada no banco.
+O backend FastAPI inicia localmente, prepara o esquema do PostgreSQL e oferece um painel para editar as configurações, iniciar uma busca manual e consultar as vagas aguardando análise. A fonte simulada permite demonstrar a coleta e a triagem de dados bloqueados. A rota `GET /health` consulta a versão registrada no banco.
 
-A integração com fontes reais, a seleção por aderência, a geração de currículos, o painel de análise, o agendamento e o envio de candidaturas estão no roteiro de implementação.
+A integração com fontes reais, a seleção por aderência, a geração de currículos, o agendamento e o envio de candidaturas estão no roteiro de implementação.
 
 ## Executar localmente no Windows
 
@@ -55,13 +55,15 @@ Marque as fontes que deseja consultar e informe um item por linha nos campos de 
 
 ### Demonstrar a coleta manual
 
-Com `DATABASE_URL` apontando para um banco local reservado para a demonstração, inicie a aplicação com a fonte Programathor simulada.
+Para demonstrar o fluxo desde a fila vazia, aponte `DATABASE_URL` para um banco local novo e inicie a aplicação com a fonte Programathor simulada.
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.simulated_sources:create_simulated_app --factory --host 127.0.0.1 --port 8000
 ```
 
-Habilite **Programathor** no menu e salve. Em outro terminal, dispare a coleta.
+Habilite **Programathor** no menu e salve. Abra [Vagas para analisar](http://127.0.0.1:8000/#vagas-para-analisar) e clique em **Buscar vagas**. O painel exibe o cargo, a empresa e o motivo da pendência. Clique no cargo para abrir a vaga no portal simulado. Reinicie a aplicação com o mesmo banco e busque novamente para verificar que a vaga continua aparecendo uma única vez.
+
+Para consultar o resultado da coleta pela API, use o comando abaixo.
 
 ```powershell
 Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/coletas | ConvertTo-Json -Depth 4
@@ -82,7 +84,7 @@ $env:TEST_DATABASE_URL = 'postgresql://postgres@127.0.0.1:55432/postgres'
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-A suíte verifica a inicialização em banco vazio, a atualização das versões anteriores do esquema, a coleta nas fontes habilitadas e a triagem de anúncios fictícios. Os testes conferem a persistência das configurações e das pendências de análise após reiniciar a aplicação. Eles usam apenas a aplicação e o banco locais.
+A suíte verifica a inicialização em banco vazio, as migrações, a coleta nas fontes habilitadas e a triagem de anúncios fictícios. O teste do painel abre a vaga no portal simulado e verifica que há uma única pendência e zero tentativas de envio após reiniciar e coletar novamente. Os testes usam apenas a aplicação, o banco e o portal locais.
 
 Ao terminar, encerre o Uvicorn com `Ctrl+C`. Se tiver iniciado a instância isolada, execute `pg_ctl -D $dados -m fast -w stop` no terminal em que definiu `$dados`.
 

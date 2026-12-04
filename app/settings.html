@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Configurações · Candidatura automatizada</title>
+  <title>Candidatura automatizada</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -14,12 +14,17 @@
       line-height: 1.5;
     }
     header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.5rem 1.25rem;
       background: #fff;
       border-bottom: 1px solid #d6dce5;
       color: #293750;
       font-weight: 700;
       padding: 1rem max(1.25rem, calc((100vw - 62rem) / 2));
     }
+    a { color: #244cbc; text-underline-offset: 0.2em; }
     main { max-width: 64.5rem; margin: auto; padding: 2rem 1.25rem 3rem; }
     h1 { margin: 0 0 1.25rem; font-size: 2rem; }
     .settings { display: grid; grid-template-columns: minmax(13rem, 1fr) 2fr; gap: 1rem; }
@@ -61,6 +66,27 @@
     }
     button:disabled { opacity: 0.65; cursor: wait; }
     #save-status { margin: 0; }
+    .review { margin-top: 2.5rem; scroll-margin-top: 1.25rem; }
+    .review-heading {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1rem;
+      margin-bottom: 1rem;
+    }
+    .review-heading h2 { margin: 0; }
+    .review-list { display: grid; gap: 0.75rem; margin: 0; padding: 0; list-style: none; }
+    .review-list li, .empty-state {
+      margin: 0;
+      padding: 1.25rem;
+      border: 1px solid #d6dce5;
+      border-radius: 0.75rem;
+      background: #fff;
+      overflow-wrap: anywhere;
+    }
+    .review-list h3 { margin: 0; font-size: 1.125rem; }
+    .review-list p { margin: 0.3rem 0 0; color: #4b586d; }
     @media (max-width: 42rem) {
       .settings, .lists { grid-template-columns: 1fr; }
       .actions { flex-wrap: wrap; }
@@ -68,7 +94,10 @@
   </style>
 </head>
 <body>
-  <header>Candidatura automatizada</header>
+  <header>
+    <span>Candidatura automatizada</span>
+    <a href="#vagas-para-analisar">Vagas para analisar</a>
+  </header>
   <main>
     <h1>Configurações</h1>
     <form id="settings-form" method="post">
@@ -98,6 +127,15 @@
         <p id="save-status" role="status"></p>
       </div>
     </form>
+    <section id="vagas-para-analisar" class="review" aria-labelledby="review-title">
+      <div class="review-heading">
+        <h2 id="review-title">Vagas para analisar</h2>
+        <form action="/coletas" method="post">
+          <button type="submit">Buscar vagas</button>
+        </form>
+      </div>
+      $review_queue
+    </section>
   </main>
   <script>
     const form = document.querySelector("#settings-form");
