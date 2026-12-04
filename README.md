@@ -86,9 +86,43 @@ $env:TEST_DATABASE_URL = 'postgresql://postgres@127.0.0.1:55432/postgres'
 .\.venv\Scripts\python.exe -m pytest
 ```
 
-A suíte verifica a inicialização em banco vazio, as migrações, a coleta nas fontes habilitadas e a triagem de anúncios fictícios. O teste do painel abre a vaga no portal simulado e verifica que há uma única pendência e zero tentativas de envio após reiniciar e coletar novamente. Os testes usam apenas a aplicação, o banco e o portal locais.
+A suíte verifica a inicialização em banco vazio, as migrações, a coleta nas fontes habilitadas e a triagem de anúncios fictícios. O teste do painel abre a vaga no portal simulado e verifica que há uma única pendência e zero tentativas de envio após reiniciar e coletar novamente. Os testes do adaptador substituem o processo do Codex CLI e rodam sem banco, rede ou consumo de franquia.
 
 Ao terminar, encerre o Uvicorn com `Ctrl+C`. Se tiver iniciado a instância isolada, execute `pg_ctl -D $dados -m fast -w stop` no terminal em que definiu `$dados`.
+
+## Adaptador do Codex CLI
+
+`app.codex_cli.run_codex` localiza o executável oficial no `PATH`, verifica o login pelo ChatGPT e envia a tarefa pela entrada padrão do `codex exec`. O chamador fornece o modelo Pydantic que define o esquema do resultado. O adaptador valida o arquivo com a resposta final e interrompe a chamada com `CodexCliError` se o processo falhar ou a resposta for inválida.
+
+Para repetir o ensaio da etapa 07, autentique o CLI pelo ChatGPT e confirme, em **Uso**, que há franquia incluída disponível e que o saldo de créditos extras está zerado. Execute o exemplo no PowerShell, a partir da raiz do projeto.
+
+```powershell
+@'
+from pydantic import BaseModel, ConfigDict
+
+from app.codex_cli import run_codex
+
+class Evidencia(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cargo: str
+    evidencia: str
+
+resposta = run_codex(
+    "Vaga fictícia: Pessoa desenvolvedora Python. "
+    "Perfil fictício: Desenvolveu uma API em Python. "
+    "Copie o cargo no campo cargo e a frase do perfil que cita Python no campo evidencia. "
+    "Responda somente com o objeto do esquema fornecido. Use apenas os dados deste pedido.",
+    Evidencia,
+)
+assert resposta == Evidencia(
+    cargo="Pessoa desenvolvedora Python",
+    evidencia="Desenvolveu uma API em Python.",
+)
+print(resposta.model_dump_json())
+'@ | .\.venv\Scripts\python.exe -
+```
+
+Em 3 de dezembro de 2026, o ensaio pelo adaptador com o CLI oficial `0.173.0-alpha.4.1` retornou os dois campos esperados. A consulta de uso indicou franquia disponível e saldo extra zero. O teste de pausa e retomada por esgotamento fica para a etapa 11. O aceite de uso automático com créditos pagos segue pendente de uma proteção verificável.
 
 ## Checagem de Python no Codex
 
@@ -128,8 +162,6 @@ Os critérios de seleção para o perfil real e o tratamento de perguntas obriga
 | PostgreSQL e Psycopg | Inicializam o esquema e armazenam configurações, vagas e resultados da triagem. O banco também armazenará currículos e histórico. |
 | pytest | Verifica a inicialização, as migrações, a persistência das configurações, a coleta e a triagem simulada com PostgreSQL local. |
 | LangGraph e Pydantic | Coordenam a coleta e a triagem e validam a estrutura dos dados. |
-| Codex CLI | Executará as tarefas de triagem e personalização com login pelo ChatGPT e uso restrito à franquia incluída na assinatura. |
-
-Em 3 de dezembro de 2026, um ensaio isolado com uma vaga e um perfil fictícios confirmou que Python conseguiu acionar o Codex CLI e receber uma resposta estruturada. O teste ocorreu com franquia disponível e saldo extra zerado. A pausa por esgotamento da franquia e a proteção contra consumo de créditos pagos ainda precisam ser validadas.
+| Codex CLI | O adaptador envia tarefas estruturadas com login pelo ChatGPT. A triagem por aderência e a personalização usarão o adaptador nas próximas etapas. |
 
 O escopo detalhado, os critérios de aceite e a ordem das entregas são mantidos localmente em `docs/escopo.md`, `docs/requisitos.md` e `docs/roteiro-de-implementacao.md`.
