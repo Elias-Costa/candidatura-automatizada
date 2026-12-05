@@ -8,7 +8,25 @@ from app.database import initialize_database
 from app.main import create_app
 from app.settings import JobSource
 from app.simulated_sources import read_simulated_programathor
-from app.triage import WorkMode
+from app.triage import WorkMode, blocked_data_reason
+
+
+@pytest.mark.parametrize("description", [
+    "É obrigatória a apresentação de CPF.",
+    "Please provide your CPF with your application.",
+    "Submit proof of experience and a copy of your CPF.",
+])
+def test_blocked_data_recognizes_explicit_requests_for_cpf(description: str) -> None:
+    assert blocked_data_reason(description, ["CPF"]) == "Dados bloqueados solicitados no anúncio: CPF"
+
+
+@pytest.mark.parametrize("description", [
+    "Não é obrigatória a apresentação de CPF.",
+    "Do not provide your CPF with your application.",
+    "We provide CPF validation for companies.",
+])
+def test_blocked_data_ignores_notices_without_a_request_for_cpf(description: str) -> None:
+    assert blocked_data_reason(description, ["CPF"]) is None
 
 
 def test_manual_collection_triages_blocked_requests_and_preserves_review_after_restart(
@@ -99,6 +117,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
             """
             ALTER TABLE candidatura.jobs
             DROP COLUMN triage_status, DROP COLUMN triage_reason, DROP COLUMN work_mode,
+            DROP COLUMN expires_at, DROP COLUMN listing_revision, DROP COLUMN matched_preferences,
             DROP COLUMN resume_usage_paused_at, DROP COLUMN application_review_reason,
             DROP COLUMN application_closed_at, DROP COLUMN application_closed_reason,
             DROP COLUMN application_attempt_id, DROP COLUMN application_resume_version_id,
@@ -125,7 +144,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         ).fetchone()
 
     with TestClient(create_app(source_readers=readers)) as client:
-        assert client.get("/health").json()["schema_version"] == 16
+        assert client.get("/health").json()["schema_version"] == 17
         response = client.post("/api/coletas")
         assert response.status_code == 200
         assert response.json()["new_jobs"] == []
@@ -137,7 +156,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         (*original_job, "ready_for_screening", None,
          None, None, None, None, None,
          None, None, None, None, None,
-         None, None, None)
+         None, None, None, None, 1, [])
     ]
 
 
@@ -229,7 +248,7 @@ def test_collection_applies_remote_requirement_then_ranks_the_same_jobs_after_re
         response = client.post("/api/coletas")
         assert response.status_code == 200
         assert response.json()["new_jobs"] == []
-        assert [job["external_id"] for job in response.json()["eligible_jobs"]] == ["remota", "hibrida"]
+        assert [job["external_id"] for job in response.json()["eligible_jobs"]] == ["remota", "hibrida", "sem-modalidade"]
 
     with psycopg.connect(empty_database) as connection:
         second_decisions = connection.execute(decisions_sql).fetchall()
@@ -244,4 +263,7 @@ def test_collection_applies_remote_requirement_then_ranks_the_same_jobs_after_re
         "A vaga atende à preferência por trabalho remoto.", first_remote[-1],
     )
     assert blocked == first_blocked
-    assert unknown == first_unknown
+    assert unknown == (
+        "sem-modalidade", None, "ready_for_screening",
+        "A vaga segue elegível sem atender à preferência por trabalho remoto.", first_unknown[-1],
+    )

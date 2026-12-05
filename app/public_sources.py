@@ -11,7 +11,7 @@ from xml.etree import ElementTree
 
 from pydantic import HttpUrl, TypeAdapter, ValidationError
 
-from app.collection import SourceJob
+from app.collection import ExpiredListing, SourceJob
 from app.settings import JobSource
 
 application_url_validator = TypeAdapter(HttpUrl)
@@ -73,6 +73,7 @@ def _read_feed(source: JobSource, url: str, media_type: str) -> bytes:
 def _listing(
     external_id: str, title: str, company: str, description: str, link: str, host: str,
     application_link: str | None = None,
+    expires_at: datetime | None = None,
 ) -> SourceJob:
     if not all(isinstance(value, str) and value.strip() for value in (
         external_id, title, company, description, link,
@@ -90,7 +91,7 @@ def _listing(
         raise ValueError("Descrição sem texto no anúncio.")
     return SourceJob(
         external_id=external_id.strip(), title=title.strip(), company=company.strip(),
-        description=text, link=link, application_link=application_link,
+        description=text, link=link, application_link=application_link, expires_at=expires_at,
     )
 
 
@@ -124,7 +125,7 @@ def read_remote_ok() -> list[SourceJob]:
         raise SourceReadError("Remote OK: o feed retornou um formato inválido.") from error
 
 
-def read_we_work_remotely() -> list[SourceJob]:
+def read_we_work_remotely() -> list[SourceJob | ExpiredListing]:
     payload = _read_feed(JobSource.WE_WORK_REMOTELY, WE_WORK_REMOTELY_FEED, "application/rss+xml")
     try:
         rss = ElementTree.fromstring(payload)
@@ -138,12 +139,15 @@ def read_we_work_remotely() -> list[SourceJob]:
             expires_at = parsedate_to_datetime(item.findtext("expires_at", ""))
             if expires_at.tzinfo is None:
                 raise ValueError("Expiração do anúncio sem fuso horário.")
+            external_id = item.findtext("guid", "").strip()
             if expires_at <= now:
+                if external_id:
+                    listings.append(ExpiredListing(external_id=external_id, expires_at=expires_at))
                 continue
             company, _, title = item.findtext("title", "").partition(": ")
             listings.append(_listing(
-                item.findtext("guid", ""), title, company, item.findtext("description", ""),
-                item.findtext("link", ""), "weworkremotely.com",
+                external_id, title, company, item.findtext("description", ""),
+                item.findtext("link", ""), "weworkremotely.com", expires_at=expires_at,
             ))
         return listings
     except (ElementTree.ParseError, LookupError, ValueError) as error:

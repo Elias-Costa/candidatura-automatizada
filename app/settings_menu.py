@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse
 from app.collection_schedule import read_last_daily_collection
 from app.review_queue import is_openable_job_link, job_query, read_recommended_jobs, read_review_jobs
 from app.settings import JobSource, Settings, read_settings, write_settings
-from app.triage import has_remote_work_criterion
+from app.triage import criteria_keys
 
 router = APIRouter()
 menu_template = Template(Path(__file__).with_name("settings.html").read_text(encoding="utf-8"))
@@ -76,7 +76,7 @@ def settings_menu(request: Request) -> HTMLResponse:
     )
 
     recommended_items = []
-    for job in read_recommended_jobs(database_url, has_remote_work_criterion(settings.preferences)):
+    for job in read_recommended_jobs(database_url, list(criteria_keys(settings.preferences))):
         query = escape(job_query(job.source, job.external_id))
         links = []
         if job.application_link and is_openable_job_link(job.application_link):

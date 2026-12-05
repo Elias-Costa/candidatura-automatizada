@@ -36,10 +36,12 @@ class JobHistory(JobHistoryEntry):
     application_link: str | None
     description: str
     collected_at: datetime
+    expired: bool
     triage_status: str
     triage_reason: str | None
     profile_decision: str | None
     profile_reason: str | None
+    profile_is_current: bool
     review_reason: str | None
     application_closed_reason: str | None
     application_attempt_id: UUID | None
@@ -51,6 +53,7 @@ class JobHistory(JobHistoryEntry):
     resume_version_id: UUID | None
     resume_claims: list[ResumeClaim] | None
     resume_fidelity_checked: bool | None
+    resume_usage_paused_at: datetime | None
 
     @property
     def checked_resume_claims(self) -> list[ResumeClaim] | None:
@@ -64,10 +67,12 @@ class JobHistory(JobHistoryEntry):
             return "Enviada"
         if self.application_attempt_id is not None:
             return "Sem confirmação"
-        if self.application_closed_reason is not None:
+        if self.application_closed_reason is not None or self.expired:
             return "Vaga encerrada"
         if self.review_reason is not None:
             return "Aguardando análise"
+        if self.triage_status == "discarded" or (self.profile_is_current and self.profile_decision == "discarded"):
+            return "Descartada na triagem"
         return "Para analisar" if self.can_generate_resume else "Coletada"
 
     @property
@@ -76,6 +81,8 @@ class JobHistory(JobHistoryEntry):
             self.manual_status is None
             and self.triage_status == "ready_for_screening"
             and self.profile_decision == "selected"
+            and self.profile_is_current
+            and not self.expired
             and self.review_reason is None
             and self.application_attempt_id is None
             and self.application_closed_reason is None
@@ -88,14 +95,18 @@ def read_job_history(database_url: str, source: JobSource, external_id: str) -> 
             """
             SELECT jobs.source, jobs.external_id, jobs.title, jobs.company, jobs.link,
                    jobs.application_link, jobs.description, jobs.collected_at, jobs.triage_status, jobs.triage_reason,
+                   (jobs.expires_at IS NOT NULL AND jobs.expires_at <= statement_timestamp()) AS expired,
                    assessment.decision AS profile_decision, assessment.reason AS profile_reason,
+                   COALESCE(assessment.listing_revision = jobs.listing_revision, false) AS profile_is_current,
                    COALESCE(jobs.application_review_reason,
                        CASE WHEN jobs.triage_status = 'awaiting_review' THEN jobs.triage_reason
-                            WHEN assessment.decision = 'awaiting_review' THEN assessment.reason END
+                            WHEN jobs.triage_status = 'ready_for_screening' AND assessment.decision = 'awaiting_review'
+                              AND assessment.listing_revision = jobs.listing_revision THEN assessment.reason END
                    ) AS review_reason,
                    jobs.application_closed_reason, jobs.application_attempt_id,
                    jobs.application_started_at, jobs.application_confirmed_at, jobs.application_receipt,
                    jobs.manual_status, jobs.manual_decided_at,
+                   jobs.resume_usage_paused_at,
                    resume.version_id AS resume_version_id, resume.claims AS resume_claims,
                    resume.fidelity_checked AS resume_fidelity_checked
             FROM candidatura.jobs AS jobs
@@ -176,8 +187,9 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
         origin += f'<p><a href="{escape(job.application_link)}">Abrir candidatura</a></p>'
     selection = _description_list(
         ("Triagem", job.triage_reason if job.triage_reason != job.review_reason else None),
-        ("Motivo da seleção", job.profile_reason if job.profile_decision == "selected" else None),
-        ("Motivo do descarte", job.profile_reason if job.profile_decision == "discarded" else None),
+        ("Motivo da seleção", job.profile_reason if job.profile_is_current and job.profile_decision == "selected" else None),
+        ("Motivo do descarte", job.profile_reason if job.profile_is_current and job.profile_decision == "discarded" else None),
+        ("Avaliação anterior do perfil", job.profile_reason if not job.profile_is_current else None),
     )
     outcome = _description_list(
         ("Situação", job.result),
@@ -192,14 +204,23 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
     resume = "<p>Nenhuma versão registrada.</p>"
     if job.resume_version_id is not None:
         version_label = "Versão vinculada à tentativa" if job.application_attempt_id else "Versão preparada"
-        claims = "".join(f"<li>{escape(claim.text)}</li>" for claim in job.resume_claims or [])
+        claims = "".join(
+            f"<li><p>{escape(claim.text)}</p>{_description_list(('Trecho de evidência', claim.evidence))}</li>"
+            for claim in job.resume_claims or []
+        )
         resume = _description_list((version_label, str(job.resume_version_id))) + f"<ul>{claims}</ul>"
         if job.checked_resume_claims:
             resume += (
                 f'<p><a href="/historico/vaga/curriculo?{query}">Baixar currículo conferido (PDF)</a></p>'
             )
+    can_request_resume = job.can_generate_resume and not job.checked_resume_claims and request.app.state.profile_screening
+    if job.resume_usage_paused_at is not None:
+        label = "Pausa anterior pelo Codex" if job.checked_resume_claims else "Geração pausada pelo Codex"
+        resume += _description_list((label, _timestamp(job.resume_usage_paused_at)))
+        if can_request_resume:
+            resume += "<p>Quando o uso do Codex voltar a estar disponível, solicite a geração novamente.</p>"
     actions = []
-    if job.can_generate_resume and not job.checked_resume_claims and request.app.state.profile_screening:
+    if can_request_resume:
         actions.append(
             f'<form action="/historico/vaga/curriculo?{query}" method="post">'
             '<button type="submit">Gerar currículo personalizado</button></form>'

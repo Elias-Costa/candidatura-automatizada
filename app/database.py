@@ -265,6 +265,22 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (16)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 17"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                ALTER TABLE candidatura.jobs
+                    ADD COLUMN expires_at timestamptz,
+                    ADD COLUMN listing_revision bigint NOT NULL DEFAULT 1,
+                    ADD COLUMN matched_preferences text[] NOT NULL DEFAULT '{}';
+                ALTER TABLE candidatura.profile_assessments
+                    ADD COLUMN listing_revision bigint NOT NULL DEFAULT 1;
+                UPDATE candidatura.jobs SET matched_preferences = ARRAY['trabalho remoto']
+                WHERE work_mode = 'remoto';
+                INSERT INTO candidatura.schema_migrations (version) VALUES (17);
+                """
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

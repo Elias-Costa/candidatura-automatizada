@@ -4,7 +4,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from app import profile_screening, resume_generation
+from app import profile_screening, resume_generation, triage
 from app.collection import SourceJob
 from app.main import create_app
 from app.profile_screening import ProfileAssessment, ProfileScreening
@@ -35,6 +35,92 @@ def _listing(external_id: str, description: str, work_mode: WorkMode = WorkMode.
         link=f"https://vagas.example/vagas/{external_id}",
         work_mode=work_mode,
     )
+
+
+def test_classifies_free_text_conditions_and_ranks_by_preference_count(empty_database, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    remote = _listing("remota", "Contrato CLT e trabalho remoto.")
+    hybrid = _listing("hibrida", "Contrato CLT, salário divulgado e horário flexível.", WorkMode.HYBRID)
+    incompatible = _listing("pj", "Contrato somente PJ, salário divulgado e horário flexível.")
+    unclear = _listing("incerta", "Informações de contratação em breve.")
+    readers = {JobSource.PROGRAMATHOR: lambda: [remote, hybrid, incompatible, unclear]}
+    statuses = {
+        remote.description: ["unmet", "unmet", "met"],
+        hybrid.description: ["met", "met", "met"],
+        incompatible.description: ["met", "met", "unmet"],
+        unclear.description: ["unknown", "unknown", "unknown"],
+    }
+    screened = []
+
+    def evaluate_criteria(prompt, model):
+        assert model is triage.CriteriaAssessment
+        inputs = json.loads(prompt.split("\n\n", 1)[1])
+        assert [item["criterion"] for item in inputs["criterios"]] == ["Salário divulgado", "Horário flexível", "Contrato CLT"]
+        return model(criteria=[
+            {"number": number, "status": status, "reason": inputs["vaga"]["description"]}
+            for number, status in enumerate(statuses[inputs["vaga"]["description"]], start=1)
+        ])
+
+    def evaluate_profile(prompt, model):
+        screened.append(json.loads(prompt.split("\n\n", 1)[1])["vaga"]["description"])
+        return model(decision="selected", reason="Perfil aderente.", evidence=[PROFILE_EXCERPT])
+
+    monkeypatch.setattr(triage, "run_codex", evaluate_criteria)
+    monkeypatch.setattr(profile_screening, "run_codex", evaluate_profile)
+    settings = {**SETTINGS, "requirements": ["Contrato CLT"],
+                "preferences": ["Trabalho remoto", "Salário divulgado", "Horário flexível"]}
+    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+        assert client.put("/api/configuracoes", json=settings).status_code == 204
+        response = client.post("/api/coletas")
+        assert response.status_code == 200, response.text
+        for field in ("eligible_jobs", "recommended_jobs"):
+            assert [job["external_id"] for job in response.json()[field]] == ["hibrida", "remota"]
+        assert screened == [hybrid.description, remote.description]
+        assert "Contrato CLT — Contrato somente PJ" in client.get(
+            "/historico/vaga", params={"source": JobSource.PROGRAMATHOR, "external_id": incompatible.external_id}
+        ).text
+
+    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+        panel = client.get("/").text
+        assert panel.index(hybrid.link) < panel.index(remote.link)
+        assert unclear.link in panel and incompatible.link not in panel
+
+
+def test_recollection_uses_the_updated_listing_for_profile_assessment(empty_database, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    original = _listing("editada", "Experiência em Python.")
+    updated = original.model_copy(update={
+        "title": "Pessoa engenheira Java",
+        "company": "Nova Empresa Fictícia",
+        "description": "Experiência em Java.",
+        "link": "https://vagas.example/vagas/editada-java",
+    })
+    listings = [original]
+    readers = {JobSource.PROGRAMATHOR: lambda: listings}
+    screened = []
+
+    def evaluate_profile(prompt, model):
+        listing = json.loads(prompt.split("\n\n", 1)[1])["vaga"]
+        screened.append(listing)
+        decision = "selected" if listing["description"] == original.description else "discarded"
+        return model(decision=decision, reason=listing["description"], evidence=[PROFILE_EXCERPT])
+
+    monkeypatch.setattr(profile_screening, "run_codex", evaluate_profile)
+    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+        assert client.put("/api/configuracoes", json=SETTINGS).status_code == 204
+        [first] = client.post("/api/coletas").json()["recommended_jobs"]
+
+    listings[:] = [updated]
+    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+        result = client.post("/api/coletas").json()
+        assert result["new_jobs"] == result["recommended_jobs"] == []
+        [job] = result["eligible_jobs"]
+        assert job["collected_at"] == first["collected_at"]
+        assert job["link"] == updated.link and original.link not in client.get("/").text
+        detail = client.get("/historico/vaga", params={"source": JobSource.PROGRAMATHOR, "external_id": updated.external_id})
+        assert updated.link in detail.text and "Descartada na triagem" in detail.text
+        assert len(screened) == 2
+        assert screened[1] == updated.model_dump(include={"title", "company", "description", "work_mode"}, mode="json")
 
 
 def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(

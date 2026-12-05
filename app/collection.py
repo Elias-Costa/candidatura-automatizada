@@ -1,16 +1,16 @@
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TypedDict
 
 import psycopg
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from psycopg.rows import dict_row
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 
 from app.profile_screening import ProfileScreening, assess_profile
 from app.settings import JobSource, read_settings
-from app.triage import BLOCKED_DATA_REASON_PREFIX, WorkMode, has_remote_work_criterion, screen_job
+from app.triage import REMOTE_CRITERION, WorkMode, assess_criteria, criteria_keys, screen_job
 
 
 class SourceJob(BaseModel):
@@ -21,14 +21,21 @@ class SourceJob(BaseModel):
     link: str
     application_link: str | None = None
     work_mode: WorkMode | None = None
+    expires_at: AwareDatetime | None = Field(default=None, exclude=True)
 
 
-type SourceReader = Callable[[], Iterable[SourceJob]]
+class ExpiredListing(BaseModel):
+    external_id: str
+    expires_at: AwareDatetime
+
+
+type SourceReader = Callable[[], Iterable[SourceJob | ExpiredListing]]
 
 
 class CollectedJob(SourceJob):
     source: JobSource
     collected_at: datetime
+    listing_revision: int = Field(default=1, exclude=True)
 
 
 class CollectionResult(BaseModel):
@@ -46,9 +53,10 @@ class CollectionContext(TypedDict):
 
 class CollectionState(TypedDict, total=False):
     listings: list[tuple[JobSource, SourceJob]]
+    expired_listings: list[tuple[JobSource, ExpiredListing]]
     blocked_data: list[str]
-    remote_required: bool
-    remote_preferred: bool
+    requirements: dict[str, str]
+    preferences: dict[str, str]
     queried_sources: list[JobSource]
     new_jobs: list[CollectedJob]
     eligible_jobs: list[CollectedJob]
@@ -60,53 +68,111 @@ def _read_sources(_state: CollectionState, runtime: Runtime[CollectionContext]) 
     enabled_sources = set(settings.enabled_sources)
     queried_sources = []
     listings = []
+    expired_listings = []
     for source, read_source in runtime.context["source_readers"].items():
         if source in enabled_sources:
             queried_sources.append(source)
-            listings.extend((source, job) for job in read_source())
+            for job in read_source():
+                if isinstance(job, ExpiredListing):
+                    expired_listings.append((source, job))
+                else:
+                    listings.append((source, job))
 
     return {
         "queried_sources": queried_sources,
         "listings": listings,
+        "expired_listings": expired_listings,
         "blocked_data": settings.blocked_data if settings.filter_blocked_data else [],
-        "remote_required": has_remote_work_criterion(settings.requirements),
-        "remote_preferred": has_remote_work_criterion(settings.preferences),
+        "requirements": criteria_keys(settings.requirements),
+        "preferences": criteria_keys(settings.preferences),
     }
+
+
+def _screen_listing(job: SourceJob, state: CollectionState) -> tuple[str, str | None, list[str]]:
+    requirements = state["requirements"]
+    preferences = state["preferences"]
+    status, reason = screen_job(
+        job.description,
+        job.work_mode,
+        state["blocked_data"],
+        remote_required=REMOTE_CRITERION in requirements,
+        remote_preferred=REMOTE_CRITERION in preferences,
+    )
+    matched = [REMOTE_CRITERION] if job.work_mode == WorkMode.REMOTE else []
+    if status != "ready_for_screening":
+        return status, reason, matched
+
+    criteria = {key: label for key, label in (preferences | requirements).items() if key != REMOTE_CRITERION}
+    assessments = assess_criteria(
+        job.model_dump(include={"title", "company", "description", "work_mode"}, mode="json"), criteria
+    )
+    mandatory = {key: item for key, item in assessments.items() if key in requirements}
+    for result, status in (("unmet", "discarded"), ("unknown", "awaiting_review")):
+        issues = [f"{requirements[key]} — {item.reason}" for key, item in mandatory.items() if item.status == result]
+        if issues:
+            return status, " ".join(issues), matched
+
+    matched.extend(key for key, item in assessments.items() if key in preferences and item.status == "met")
+    reasons = [f"{requirements[key]} — {item.reason}" for key, item in mandatory.items()]
+    if reason:
+        reasons.insert(0, reason)
+    return "ready_for_screening", " ".join(reasons) or None, matched
 
 
 def _triage_and_store(
     state: CollectionState, runtime: Runtime[CollectionContext]
 ) -> CollectionState:
-    if not state["listings"]:
+    if not state["listings"] and not state["expired_listings"]:
         return {"new_jobs": [], "eligible_jobs": []}
 
     new_jobs = []
     eligible_by_id = {}
+    preference_keys = state["preferences"].keys()
     with psycopg.connect(
         runtime.context["database_url"], connect_timeout=5, row_factory=dict_row
     ) as connection:
+        frozen = connection.execute(
+            """
+            SELECT source, external_id FROM candidatura.jobs WHERE source = ANY(%s)
+              AND (manual_status IS NOT NULL OR application_review_reason IS NOT NULL
+                   OR application_closed_at IS NOT NULL OR application_attempt_id IS NOT NULL)
+            """,
+            ([source.value for source in state["queried_sources"]],),
+        ).fetchall()
+        frozen_ids = {(row["source"], row["external_id"]) for row in frozen}
+        connection.commit()
+
+        evaluated = []
         for source, job in state["listings"]:
-            triage_status, reason = screen_job(
-                job.description,
-                job.work_mode,
-                state["blocked_data"],
-                remote_required=state["remote_required"],
-                remote_preferred=state["remote_preferred"],
-            )
-            values = {
+            if (source, job.external_id) in frozen_ids or (job.expires_at and job.expires_at <= datetime.now(UTC)):
+                continue
+            triage_status, reason, matched = _screen_listing(job, state)
+            evaluated.append({
                 "source": source.value,
                 **job.model_dump(mode="json"),
+                "expires_at": job.expires_at,
                 "triage_status": triage_status,
                 "triage_reason": reason,
-            }
+                "matched_preferences": matched,
+            })
+
+        for source, listing in state["expired_listings"]:
+            connection.execute(
+                """
+                UPDATE candidatura.jobs SET expires_at = %s WHERE source = %s AND external_id = %s
+                """,
+                (listing.expires_at, source.value, listing.external_id),
+            )
+
+        for values in evaluated:
             row = connection.execute(
                 """
                 INSERT INTO candidatura.jobs (
                     source, external_id, title, company, description, link, application_link, work_mode,
-                    triage_status, triage_reason
+                    expires_at, triage_status, triage_reason, matched_preferences
                 ) VALUES (
                     %(source)s, %(external_id)s, %(title)s, %(company)s, %(description)s, %(link)s, %(application_link)s,
-                    %(work_mode)s, %(triage_status)s, %(triage_reason)s
+                    %(work_mode)s, %(expires_at)s, %(triage_status)s, %(triage_reason)s, %(matched_preferences)s
                 )
                 ON CONFLICT (source, external_id) DO NOTHING
                 RETURNING *
@@ -119,40 +185,39 @@ def _triage_and_store(
                 row = connection.execute(
                     """
                     UPDATE candidatura.jobs AS jobs
-                    SET application_link = %(application_link)s, work_mode = %(work_mode)s,
+                    SET title = %(title)s, company = %(company)s, description = %(description)s,
+                        link = %(link)s, application_link = %(application_link)s,
+                        work_mode = %(work_mode)s, expires_at = %(expires_at)s,
+                        matched_preferences = %(matched_preferences)s,
+                        listing_revision = listing_revision + CASE
+                            WHEN (title, company, description, work_mode) IS DISTINCT FROM
+                                 (%(title)s, %(company)s, %(description)s, %(work_mode)s) THEN 1 ELSE 0 END,
                         triage_status = %(triage_status)s,
                         triage_reason = %(triage_reason)s
                     WHERE source = %(source)s AND external_id = %(external_id)s
-                      AND (
-                          triage_status IN ('pending', 'ready_for_screening', 'discarded')
-                          OR (
-                              triage_status = 'awaiting_review'
-                              AND triage_reason LIKE %(blocked_data_reason_pattern)s
-                          )
-                      )
                       AND jobs.manual_status IS NULL
                       AND jobs.application_review_reason IS NULL
                       AND jobs.application_closed_at IS NULL
                       AND jobs.application_attempt_id IS NULL
-                      AND NOT EXISTS (
-                          SELECT 1 FROM candidatura.profile_assessments AS assessment
-                          WHERE assessment.source = jobs.source AND assessment.external_id = jobs.external_id
-                            AND assessment.decision = 'awaiting_review'
-                      )
-                    RETURNING *
+                    RETURNING jobs.*, EXISTS (
+                        SELECT 1 FROM candidatura.profile_assessments AS assessment
+                        WHERE assessment.source = jobs.source AND assessment.external_id = jobs.external_id
+                          AND assessment.listing_revision = jobs.listing_revision
+                          AND assessment.decision = 'awaiting_review'
+                    ) AS profile_review_pending
                     """,
-                    {**values, "blocked_data_reason_pattern": BLOCKED_DATA_REASON_PREFIX + "%"},
+                    values,
                 ).fetchone()
 
-            identity = (source, job.external_id)
-            if row is not None and row["triage_status"] == "ready_for_screening":
-                eligible_by_id[identity] = CollectedJob.model_validate(row)
+            identity = (values["source"], values["external_id"])
+            if row is not None and row["triage_status"] == "ready_for_screening" and not row.get("profile_review_pending"):
+                score = len(preference_keys & set(row["matched_preferences"]))
+                eligible_by_id[identity] = (CollectedJob.model_validate(row), score)
             else:
                 eligible_by_id.pop(identity, None)
 
-    eligible_jobs = list(eligible_by_id.values())
-    if state["remote_preferred"]:
-        eligible_jobs.sort(key=lambda job: job.work_mode != WorkMode.REMOTE)
+    ranked_jobs = sorted(eligible_by_id.values(), key=lambda item: item[1], reverse=True)
+    eligible_jobs = [job for job, _score in ranked_jobs]
     return {"new_jobs": new_jobs, "eligible_jobs": eligible_jobs}
 
 
@@ -169,22 +234,28 @@ def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]
             result = connection.execute(
                 """
                 INSERT INTO candidatura.profile_assessments AS stored (
-                    source, external_id, decision, reason, evidence
+                    source, external_id, decision, reason, evidence, listing_revision
                 )
-                SELECT source, external_id, %(decision)s, %(reason)s, %(evidence)s
+                SELECT source, external_id, %(decision)s, %(reason)s, %(evidence)s, listing_revision
                 FROM candidatura.jobs
                 WHERE source = %(source)s AND external_id = %(external_id)s
+                  AND listing_revision = %(listing_revision)s
                   AND triage_status = 'ready_for_screening'
+                  AND (expires_at IS NULL OR expires_at > statement_timestamp())
                   AND manual_status IS NULL
                   AND application_review_reason IS NULL
                   AND application_closed_at IS NULL
                   AND application_attempt_id IS NULL
                 FOR UPDATE
                 ON CONFLICT (source, external_id) DO UPDATE
-                SET decision = EXCLUDED.decision, reason = EXCLUDED.reason, evidence = EXCLUDED.evidence
-                WHERE stored.decision <> 'awaiting_review'
+                SET decision = EXCLUDED.decision, reason = EXCLUDED.reason, evidence = EXCLUDED.evidence,
+                    listing_revision = EXCLUDED.listing_revision
+                WHERE stored.decision <> 'awaiting_review' OR stored.listing_revision <> EXCLUDED.listing_revision
                 """,
-                {"source": job.source.value, "external_id": job.external_id, **assessment.model_dump()},
+                {
+                    "source": job.source.value, "external_id": job.external_id,
+                    "listing_revision": job.listing_revision, **assessment.model_dump(),
+                },
             )
             if result.rowcount == 1 and assessment.decision == "selected":
                 recommended_jobs.append(job)

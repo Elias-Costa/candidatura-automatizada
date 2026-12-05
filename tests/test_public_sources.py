@@ -8,8 +8,10 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from app import public_sources
-from app.main import app
+from app import profile_screening, public_sources
+from app.main import app, create_app
+from app.profile_screening import ProfileScreening
+from app.settings import JobSource
 
 
 REMOTE_OK_JOB = {
@@ -125,6 +127,36 @@ def test_public_sources_follow_menu_and_store_listings_once(empty_database, monk
         (*expected, datetime.fromisoformat(job["collected_at"]), None)
         for job, expected in zip((remote_ok, wwr), expected_jobs, strict=True)
     ]
+
+
+def test_we_work_remotely_expiry_removes_recommendation_and_preserves_history(empty_database, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    feed = WWR_FEED
+    source = JobSource.WE_WORK_REMOTELY
+    evidence = "Desenvolvi pipelines de dados."
+    profile = ProfileScreening(selection_condition="Experiência com pipelines.", evidence=(evidence,))
+    monkeypatch.setattr(public_sources, "urlopen", lambda request, **kwargs: BytesIO(feed))
+    monkeypatch.setattr(profile_screening, "run_codex", lambda prompt, model: model(
+        decision="selected", reason="Perfil documenta experiência com pipelines.", evidence=[evidence],
+    ))
+    readers = {source: public_sources.read_we_work_remotely}
+    with TestClient(create_app(source_readers=readers, profile_screening=profile)) as client:
+        assert client.put("/api/configuracoes", json={
+            "enabled_sources": [source], "blocked_data": ["RG", "CPF"], "requirements": [], "preferences": [],
+        }).status_code == 204
+        [job] = client.post("/api/coletas").json()["recommended_jobs"]
+        assert job["external_id"] == WWR_LINK and WWR_LINK in client.get("/").text
+
+    feed = feed.replace(b"Fri, 01 Jan 2100 00:00:00 +0000", b"Sat, 01 Jan 2000 00:00:00 +0000")
+    params = {"source": source, "external_id": WWR_LINK}
+    with TestClient(create_app(source_readers=readers, profile_screening=profile)) as client:
+        result = client.post("/api/coletas").json()
+        assert result["new_jobs"] == result["recommended_jobs"] == []
+        assert WWR_LINK not in client.get("/").text
+        detail = client.get("/historico/vaga", params=params).text
+        assert "Vaga encerrada" in detail and WWR_LINK in detail
+        assert "Gerar currículo personalizado" not in detail
+        assert client.post("/historico/vaga/curriculo", params=params).status_code == 409
 
 
 @pytest.mark.parametrize("failure", ["http", "invalid_link"])

@@ -111,15 +111,17 @@ def generate_resume(database_url: str, job: CollectedJob, evidence: tuple[str, .
         candidate = connection.execute(
             """
             SELECT version.version_id, version.claims FROM candidatura.jobs AS job
-            JOIN candidatura.profile_assessments AS assessment USING (source, external_id)
+            JOIN candidatura.profile_assessments AS assessment USING (source, external_id, listing_revision)
             LEFT JOIN candidatura.resume_versions AS version USING (source, external_id)
             WHERE job.source = %(source)s AND job.external_id = %(external_id)s
               AND job.triage_status = 'ready_for_screening' AND assessment.decision = 'selected'
+              AND job.listing_revision = %(listing_revision)s
+              AND (job.expires_at IS NULL OR job.expires_at > statement_timestamp())
               AND job.manual_status IS NULL AND job.application_review_reason IS NULL
               AND job.application_closed_at IS NULL AND job.application_attempt_id IS NULL
               AND version.fidelity_checked IS NOT TRUE
             """,
-            identity,
+            {**identity, "listing_revision": job.listing_revision},
         ).fetchone()
         if candidate is None:
             return
@@ -153,11 +155,13 @@ def generate_resume(database_url: str, job: CollectedJob, evidence: tuple[str, .
             SELECT 1 FROM candidatura.jobs
             WHERE source = %(source)s AND external_id = %(external_id)s
               AND triage_status = 'ready_for_screening'
+              AND listing_revision = %(listing_revision)s
+              AND (expires_at IS NULL OR expires_at > statement_timestamp())
               AND manual_status IS NULL AND application_review_reason IS NULL
               AND application_closed_at IS NULL AND application_attempt_id IS NULL
             FOR UPDATE
             """,
-            identity,
+            {**identity, "listing_revision": job.listing_revision},
         ).fetchone()
         if eligible is None:
             return
@@ -168,12 +172,14 @@ def generate_resume(database_url: str, job: CollectedJob, evidence: tuple[str, .
             SELECT source, external_id, %(claims)s, TRUE
             FROM candidatura.profile_assessments
             WHERE source = %(source)s AND external_id = %(external_id)s AND decision = 'selected'
+              AND listing_revision = %(listing_revision)s
             ON CONFLICT (source, external_id) DO UPDATE SET fidelity_checked = TRUE
             WHERE stored.version_id = %(version_id)s AND stored.claims = EXCLUDED.claims
             """,
             {
                 **identity,
                 "version_id": version_id,
+                "listing_revision": job.listing_revision,
                 "claims": Jsonb(draft.model_dump(mode="json")["claims"]),
             },
         )

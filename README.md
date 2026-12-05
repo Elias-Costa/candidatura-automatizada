@@ -1,10 +1,10 @@
-# Candidatura automatizada
+# Busca e recomendação de vagas
 
-Projeto pessoal para buscar vagas diariamente e recomendar oportunidades de alto potencial com base no perfil e nas preferências do mantenedor. O painel mostra a justificativa e os links de cada vaga, oferece currículo personalizado sob demanda e registra as decisões do mantenedor.
+Projeto pessoal que busca vagas em portais e recomenda as que atendem à condição de seleção definida para o perfil. No painel, você pode **Descartar**, **Gerar currículo personalizado** ou **Marcar como candidatura concluída**. Você realiza a candidatura diretamente no portal.
 
 ## Estado do projeto
 
-O backend FastAPI inicia localmente e prepara o esquema do PostgreSQL. A aplicação coleta vagas de Remote OK e We Work Remotely em buscas manuais ou agendadas. Com o perfil configurado, o fluxo avalia a aderência e apresenta as vagas em **Vagas recomendadas**. O mantenedor se candidata diretamente no portal e acompanha suas decisões no painel.
+O backend FastAPI inicia localmente e prepara o esquema do PostgreSQL. A busca manual ou agendada consulta **Remote OK** e **We Work Remotely** quando essas fontes estão habilitadas. Com o perfil configurado, **Vagas recomendadas** mostra as vagas aderentes, suas justificativas e os links de origem.
 
 ## Executar localmente no Windows
 
@@ -40,7 +40,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":16}
+{"status":"ok","schema_version":17}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -49,7 +49,7 @@ A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) en
 
 Abra [Configurações](http://127.0.0.1:8000/) com a aplicação em execução. Em uma instalação nova, as 12 fontes de busca começam desmarcadas e as listas de condições e preferências começam vazias.
 
-Marque as fontes que deseja consultar e informe um item por linha nos campos de texto. Use **Salvar configurações** para gravar as escolhas. O menu recupera os valores após reiniciar a aplicação.
+Marque as fontes desejadas e informe um item por linha nos campos de texto. A busca consulta as fontes selecionadas que têm integração de coleta. A triagem verifica as condições obrigatórias com os dados da vaga e dá prioridade às vagas que atendem a mais preferências. Use **Salvar configurações** para gravar as escolhas. O menu recupera os valores após reiniciar a aplicação.
 
 Marque **Filtrar anúncios que pedem dados bloqueados** se quiser encaminhar esses anúncios para **Vagas para analisar**. O filtro começa desligado, inclusive ao atualizar uma instalação anterior. Instalações novas trazem RG e CPF na lista editável. A atualização preserva a lista já salva.
 
@@ -69,9 +69,9 @@ Para consultar o resultado da coleta pela API, use o comando abaixo.
 Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/coletas | ConvertTo-Json -Depth 4
 ```
 
-A resposta lista as fontes consultadas, as vagas recém-registradas e as recomendações da varredura em `recommended_jobs`. A simulação retorna uma vaga fictícia com cargo, empresa, descrição, origem, link e data da coleta. Em uma nova busca no mesmo banco, a fonte é consultada novamente e a vaga já registrada fica fora da lista de novas vagas. A demonstração usa dados em memória e grava o resultado no PostgreSQL local.
+A resposta lista as fontes consultadas, as vagas recém-registradas, as elegíveis para avaliação e as recomendadas. A fonte simulada retorna uma vaga fictícia com cargo, empresa, descrição, origem, link e data da coleta. Em uma nova busca no mesmo banco, a fonte é consultada novamente e a vaga já registrada fica fora da lista de novas vagas. Essa demonstração cobre coleta e triagem inicial, grava o resultado no PostgreSQL local e deixa `recommended_jobs` vazio.
 
-A vaga fictícia pede RG. Com o filtro ligado, o PostgreSQL grava `awaiting_review` e identifica o documento pedido. Desmarque o filtro, salve e busque novamente. Ao reencontrar a mesma vaga, a coleta reavalia a pendência. O anúncio sai de **Vagas para analisar** e aparece em `eligible_jobs` na resposta da API se atender às condições obrigatórias. Com um perfil configurado, a recomendação depende da avaliação de aderência.
+A vaga fictícia pede RG. Com o filtro ligado, o PostgreSQL grava `awaiting_review` e identifica o documento pedido. Desmarque o filtro, salve e busque novamente. Ao reencontrar a mesma vaga, a coleta reavalia a pendência. O anúncio sai de **Vagas para analisar** e aparece em `eligible_jobs` na resposta da API se atender às condições obrigatórias. Para gerar recomendações na inicialização padrão, [configure a avaliação de aderência ao perfil](#avaliar-a-aderência-ao-perfil).
 
 Para filtrar por modalidade, coloque `Trabalho remoto` em **Condições obrigatórias**. Se a fonte informar regime híbrido ou presencial, a triagem descarta a vaga e grava o motivo. Se a fonte omitir a modalidade, a vaga vai para **Vagas para analisar**. Ao mover o critério para **Preferências de classificação** e buscar de novo, a API lista em `eligible_jobs` as vagas elegíveis para avaliação do perfil, com as remotas primeiro. Uma vaga descartada pela condição pode voltar a ser elegível na nova busca.
 
@@ -99,7 +99,7 @@ A condição de seleção configurada determina quais vagas elegíveis têm alto
 
 Com o banco de teste configurado como descrito abaixo, execute `.\.venv\Scripts\python.exe -m pytest tests/test_profile_screening.py`. Os testes percorrem a aplicação com vagas, perfil e respostas fictícios, incluindo a exclusão do regime híbrido antes do CLI.
 
-### Analisar uma vaga e registrar a candidatura
+### Decidir o que fazer com uma vaga recomendada
 
 Em **Vagas recomendadas**, o painel mostra o cargo, a empresa, a fonte e a justificativa. Use **Abrir candidatura** quando houver link direto fornecido pela fonte. **Abrir anúncio** leva à página da vaga. Clique no cargo para ler a descrição e acessar as ações.
 
@@ -107,7 +107,7 @@ Em **Vagas recomendadas**, o painel mostra o cargo, a empresa, a fonte e a justi
 - **Gerar currículo personalizado** solicita um currículo para aquela vaga. Depois da conferência, o painel oferece **Baixar currículo conferido (PDF)**.
 - **Marcar como candidatura concluída** registra que você concluiu a candidatura no portal. A geração do currículo é opcional.
 
-A busca termina na recomendação. Login, formulário e envio acontecem no portal, sob controle do mantenedor. A lista de recomendações exclui vagas descartadas ou concluídas, inclusive após reiniciar e reencontrá-las na fonte. **Histórico de vagas** mantém as duas decisões e os PDFs já gerados.
+Vagas descartadas ou marcadas como concluídas saem das recomendações, inclusive após reiniciar e reencontrá-las na fonte. **Histórico de vagas** mantém as decisões registradas e os PDFs já gerados.
 
 ### Consultar a versão do currículo
 
@@ -115,9 +115,9 @@ Quando você solicita a geração, o Codex CLI usa a descrição da vaga e os tr
 
 A consulta `GET /api/curriculos?source=Programathor&external_id=id-da-vaga` retorna `version_id`, as afirmações com suas evidências e `fidelity_checked`. Quando ainda não há versão, retorna HTTP 404. Versões antigas que aguardam conferência mantêm seu identificador e passam pela conferência ao solicitar geração.
 
-Se a checagem de uso pausar a geração ou a conferência, a solicitação retorna HTTP 503. A primeira pausa fica registrada no PostgreSQL. Quando a conta voltar a atender às condições de uso, use **Gerar currículo personalizado** na mesma vaga para tentar novamente.
+O detalhe da vaga mostra o trecho citado para cada afirmação. Se a checagem de uso pausar a geração ou a conferência, a solicitação retorna HTTP 503 e a primeira pausa aparece no histórico da vaga. Quando a conta voltar a atender às condições de uso, use **Gerar currículo personalizado** na mesma vaga para tentar novamente.
 
-Com o banco de teste configurado, execute `.\\.venv\\Scripts\\python.exe -m pytest tests/test_resume_generation.py` para reproduzir as ações, a conferência, a pausa e a retomada com o CLI e o portal simulados.
+Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_resume_generation.py` para reproduzir as ações, a conferência, a pausa e a retomada com o CLI e o portal simulados.
 
 ### Agendar a varredura diária
 
@@ -138,27 +138,27 @@ Com o banco de teste configurado, `.\.venv\Scripts\python.exe -m pytest tests/te
 
 Inicie a API com `uvicorn app.main:app` conforme os comandos acima. No menu, habilite **Remote OK** ou **We Work Remotely**, salve e clique em **Buscar vagas**. Consulte as vagas no **Histórico de vagas** ou a resposta de `POST /api/coletas`. Para interromper as consultas a uma fonte, desmarque-a e salve. A próxima busca usa a configuração atual e o histórico mantém as vagas já registradas.
 
-A coleta usa os feeds públicos e guarda o link do anúncio na fonte. Em Remote OK, aproveita também o campo `apply_url` quando ele oferece uma URL válida distinta da página do anúncio. O identificador vem de `id` em Remote OK e de `guid` em We Work Remotely. O RSS fornece empresa e cargo juntos em `title` e informa o vencimento em `expires_at`. O leitor ignora itens cujo vencimento já passou. A descrição é gravada como texto para a triagem e a data armazenada é a da coleta. A modalidade fica sem classificação quando o feed não fornece um campo de modalidade. Se a consulta falhar ou o feed estiver inválido, a busca manual retorna HTTP 502 com o nome da fonte e a execução agendada registra a falha.
+A coleta usa os feeds públicos e guarda o link do anúncio na fonte. Em Remote OK, aproveita também o campo `apply_url` quando ele oferece uma URL válida distinta da página do anúncio. O identificador vem de `id` em Remote OK e de `guid` em We Work Remotely. O RSS fornece empresa e cargo juntos em `title` e informa o vencimento em `expires_at`. As vagas vencidas ficam fora da triagem e das recomendações e permanecem no histórico se já tiverem sido coletadas. A descrição é gravada como texto para a triagem e a data armazenada é a da primeira coleta. A modalidade fica sem classificação quando o feed não fornece um campo de modalidade. Se a consulta falhar ou o feed estiver inválido, a busca manual retorna HTTP 502 com o nome da fonte e a execução agendada registra a falha.
 
 Em 4 de dezembro de 2026, a consulta GET retornou 100 anúncios em cada feed. A comparação conferiu identificador, cargo, empresa e link de todos os itens, além do texto de uma descrição por fonte. A reprodução dessas respostas pelo endpoint de coleta gravou 200 vagas em um banco temporário e registrou zero tentativas de envio. As instruções dos dois feeds pedem atribuição à origem e preservação dos links. [Remote OK](https://remoteok.com/faq) · [We Work Remotely](https://weworkremotely.com/remote-job-rss-feed)
 
 - Em Remote OK, a amostra de descrição foi a vaga *Senior Civil/Structural Forensic Engineer*, de J.S. Held LLC, com ID `1138527`. [Anúncio em Remote OK](https://remoteok.com/remote-jobs/remote-senior-civil-structural-forensic-engineer-j-s-held-llc-1138527)
 - Em We Work Remotely, a amostra de descrição foi a vaga *Tax Manager - C- Corp (US Clients)*, da BPM, cujo `guid` coincide com o link do anúncio. [Anúncio em We Work Remotely](https://weworkremotely.com/remote-jobs/bpm-tax-manager-c-corp-us-clients)
 
-| Fonte | Evidência da avaliação em 4 de dezembro de 2026 |
+| Fonte | Resultado da avaliação de coleta em 4 de dezembro de 2026 |
 | --- | --- |
-| LinkedIn Jobs | A busca é feita no LinkedIn e a candidatura pode seguir pelo Easy Apply ou pelo site da empresa. O LinkedIn restringe a extração automatizada. [Ajuda para candidaturas](https://www.linkedin.com/help/lms/answer/a512388) · [Regras de automação](https://www.linkedin.com/help/linkedin/answer/a1341387) |
+| LinkedIn Jobs | O LinkedIn restringe a extração automatizada. [Regras de automação](https://www.linkedin.com/help/linkedin/answer/a1341387) |
 | Programathor | O mural inclui vagas próprias e externas. O código de conduta proíbe o uso de robôs para coletar dados. [Mural](https://programathor.com.br/jobs) · [Código de conduta](https://programathor.com.br/conduct) |
-| GeekHunter | O suporte descreve a candidatura pelo mural da plataforma. A consulta à documentação pública não identificou um feed de vagas para integração. [Ajuda para candidaturas](https://suporte.geekhunter.com.br/support/solutions/articles/9000146331-como-me-candidatar-a-uma-vaga-) |
-| Gupy | A busca é pública no portal e a candidatura segue pela página de carreira da empresa na Gupy. A API de vagas documentada requer token de cliente Premium ou Enterprise. [Portal de vagas](https://portal.gupy.io/) · [API de páginas de carreira](https://developers.gupy.io/docs/fluxo-de-pagina-de-carreiras) · [Autenticação](https://developers.gupy.io/reference/authentication) |
-| Indeed | A candidatura pode acontecer no Indeed ou em um site externo. Os termos condicionam o acesso automatizado à permissão expressa ou à autorização limitada de rastreamento descrita no `robots.txt`. A coleta para o projeto ficou sem uma via de acesso verificada. [Ajuda para candidaturas](https://www.indeed.com/career-advice/finding-a-job/easily-apply-for-jobs-on-indeed) · [Termos](https://www.indeed.com/legal?hl=en) |
-| APinfo | O portal documenta a pesquisa de vagas por código e a candidatura pelo anúncio. A consulta à documentação pública não identificou um feed de vagas para integração. [Ajuda da APinfo](https://www.apinfo.com/apinfo/inc/faqp.cfm) |
-| Trampos | O suporte orienta a busca no mural e o envio pelo formulário. Há anúncios que encaminham à Gupy. A consulta à documentação pública não identificou um feed de vagas para integração. [Ajuda para candidaturas](https://ajuda.trampos.co/hc/pt-br/articles/235740768-Como-eu-me-candidato-%C3%A0s-vagas) · [Integração Gupy](https://ajuda.trampos.co/hc/pt-br/articles/40834642774683-ATS-Gupy) |
-| TechJobs | O agregador orienta a candidatura na fonte original. A consulta ao site público não identificou uma interface documentada de coleta. [TechJobs](https://mytechjobs.com.br/) |
-| Wellfound | A candidatura documentada começa na conta do candidato. Os termos restringem a extração de conteúdo fora das permissões previstas. [Ajuda para candidaturas](https://help.wellfound.com/article/707-how-to-start-applying-to-jobs) · [Termos](https://wellfound.com/terms) |
+| GeekHunter | Acesso a um feed de vagas sem confirmação na documentação consultada. |
+| Gupy | A busca é pública no portal. A API de vagas documentada requer token de cliente Premium ou Enterprise. [Portal de vagas](https://portal.gupy.io/) · [API de páginas de carreira](https://developers.gupy.io/docs/fluxo-de-pagina-de-carreiras) · [Autenticação](https://developers.gupy.io/reference/authentication) |
+| Indeed | Os termos condicionam o acesso automatizado à permissão expressa ou à autorização limitada de rastreamento descrita no `robots.txt`. A coleta para o projeto ficou sem uma via de acesso verificada. [Termos](https://www.indeed.com/legal?hl=en) |
+| APinfo | O portal documenta a pesquisa de vagas por código. Acesso a um feed de vagas sem confirmação. [Ajuda da APinfo](https://www.apinfo.com/apinfo/inc/faqp.cfm) |
+| Trampos | Acesso a um feed de vagas sem confirmação na documentação consultada. |
+| TechJobs | Acesso a uma interface de coleta sem confirmação no agregador. [TechJobs](https://mytechjobs.com.br/) |
+| Wellfound | Os termos restringem a extração de conteúdo fora das permissões previstas. [Termos](https://wellfound.com/terms) |
 | Remote OK | Coleta integrada pela API JSON pública. O link leva à página original da vaga em Remote OK. [API JSON](https://remoteok.com/api) |
 | We Work Remotely | Coleta integrada pelo RSS público. O link leva à página original da vaga em We Work Remotely. [Feed RSS](https://weworkremotely.com/remote-jobs.rss) |
-| Revelo | O site orienta o candidato a cadastrar perfil para receber oportunidades. O feed documentado atende empresas interessadas em candidatos. A consulta à documentação pública não identificou um feed de vagas para integração. [Portal do candidato](https://www.revelo.com.br/) · [Feed de talentos](https://jobs.revelo.com.br/parceiros/feed-de-talentos) |
+| Revelo | O feed documentado fornece dados de talentos a empresas. Acesso a um feed de vagas sem confirmação. [Feed de talentos](https://jobs.revelo.com.br/parceiros/feed-de-talentos) |
 
 Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_public_sources.py`. Os testes usam anúncios fictícios e verificam a gravação dos campos, a identidade das vagas após reiniciar, a desativação de cada fonte, a exclusão de um item vencido e o efeito de uma falha do feed. A verificação dos portais reais desta etapa cobriu a leitura dos feeds.
 
@@ -232,13 +232,6 @@ A etapa 03A adota a skill `langchain-build-agent` na revisão `9002566fcf20fb3df
 Em outra cópia, peça ao Codex para usar `$skill-installer` com o repositório `langchain-ai/langchain-skills`, a revisão indicada e o projeto como destino.
 
 Abra uma nova sessão do Codex na raiz e invoque $langchain-build-agent. O LangGraph coordena coleta e triagem. A geração sob demanda reutiliza o registro de pausa no PostgreSQL para permitir nova solicitação do mesmo currículo.
-
-## Fluxo
-
-1. **Coletar vagas abertas** nas fontes habilitadas e registrar sua origem e seus links.
-2. **Recomendar vagas de alto potencial**, aplicando as restrições e a condição de seleção configurada com base nas evidências do perfil.
-3. **Analisar a vaga** e, se desejar, solicitar um currículo com afirmações conferidas.
-4. **Registrar a decisão** de descarte ou de candidatura concluída no portal.
 
 ## Arquitetura
 

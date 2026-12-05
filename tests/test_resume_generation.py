@@ -158,6 +158,7 @@ def assert_manual_application_download(client: TestClient, job: SourceJob, versi
     [listing_href] = re.findall(r'<a href="([^"]+)">Abrir anúncio</a>', detail.text)
     assert unescape(listing_href) == job.link
     assert "<dt>Situação</dt><dd>Para analisar</dd>" in detail.text
+    assert f'<dt>Trecho de evidência</dt><dd>{escape(CLAIMS[job.title]["evidence"])}</dd>' in detail.text
     [href] = re.findall(r'<a href="([^"]+)">Baixar currículo conferido \(PDF\)</a>', detail.text)
     download = client.get(unescape(href))
     assert download.status_code == 200
@@ -379,6 +380,8 @@ def test_resume_recovers_from_usage_exhaustion_after_restart(
         with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
             assert connection.execute(history_query).fetchall() == [paused]
             assert fetch_version(client, source, job.external_id).status_code == 404
+            params = {"source": source, "external_id": job.external_id}
+            assert "Geração pausada pelo Codex" in client.get("/historico/vaga", params=params).text
             assert client.post("/api/coletas").status_code == 200
             assert request_version(client, source, job.external_id).status_code == 503
             assert connection.execute(history_query).fetchall() == [paused]
@@ -392,6 +395,7 @@ def test_resume_recovers_from_usage_exhaustion_after_restart(
             assert version.status_code == 200, version.text
             assert version.json()["claims"] == [CLAIMS[job.title]]
             assert version.json()["fidelity_checked"] is True
+            assert "Pausa anterior pelo Codex" in client.get("/historico/vaga", params=params).text
 
             assert client.post("/api/coletas").status_code == 200
             assert fetch_version(client, source, job.external_id).json() == version.json()
@@ -508,8 +512,10 @@ def test_existing_resume_keeps_its_id_and_requires_review(
             "DROP COLUMN application_attempt_id, DROP COLUMN application_resume_version_id, "
             "DROP COLUMN application_started_at, DROP COLUMN application_confirmed_at, "
             "DROP COLUMN application_receipt, "
-            "DROP COLUMN application_link, DROP COLUMN manual_status, DROP COLUMN manual_decided_at"
+            "DROP COLUMN application_link, DROP COLUMN manual_status, DROP COLUMN manual_decided_at, "
+            "DROP COLUMN expires_at, DROP COLUMN listing_revision, DROP COLUMN matched_preferences"
         )
+        connection.execute("ALTER TABLE candidatura.profile_assessments DROP COLUMN listing_revision")
         connection.execute("ALTER TABLE candidatura.resume_versions DROP CONSTRAINT resume_versions_job_version_key")
         connection.execute(
             "ALTER TABLE candidatura.settings DROP COLUMN application_answers, DROP COLUMN filter_blocked_data"
