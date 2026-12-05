@@ -9,6 +9,8 @@ from app.settings import JobSource
 
 
 class ReviewJob(BaseModel):
+    source: JobSource
+    external_id: str
     title: str
     company: str
     link: str
@@ -37,7 +39,7 @@ def read_review_jobs(database_url: str) -> list[ReviewJob]:
     with psycopg.connect(database_url, connect_timeout=5, row_factory=dict_row) as connection:
         rows = connection.execute(
             """
-            SELECT jobs.title, jobs.company, jobs.link,
+            SELECT jobs.source, jobs.external_id, jobs.title, jobs.company, jobs.link,
                    COALESCE(jobs.application_review_reason,
                        CASE WHEN jobs.triage_status = 'awaiting_review' THEN jobs.triage_reason
                             ELSE assessment.reason END) AS triage_reason

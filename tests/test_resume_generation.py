@@ -142,9 +142,10 @@ def fetch_version(client: TestClient, source: JobSource, external_id: str):
     return client.get("/api/curriculos", params={"source": source, "external_id": external_id})
 
 
-def request_version(client: TestClient, source: JobSource, external_id: str):
+def request_version(client: TestClient, source: JobSource, external_id: str, *, browser: bool = False):
     return client.post(
         "/historico/vaga/curriculo", params={"source": source, "external_id": external_id},
+        headers={"Accept": "text/html"} if browser else None,
         follow_redirects=False,
     )
 
@@ -157,7 +158,7 @@ def assert_manual_application_download(client: TestClient, job: SourceJob, versi
     assert detail.status_code == 200
     [listing_href] = re.findall(r'<a href="([^"]+)">Abrir anúncio</a>', detail.text)
     assert unescape(listing_href) == job.link
-    assert "<dt>Situação</dt><dd>Para analisar</dd>" in detail.text
+    assert "<dt>Situação</dt><dd>Recomendada</dd>" in detail.text
     assert f'<dt>Trecho de evidência</dt><dd>{escape(CLAIMS[job.title]["evidence"])}</dd>' in detail.text
     [href] = re.findall(r'<a href="([^"]+)">Baixar currículo conferido \(PDF\)</a>', detail.text)
     download = client.get(unescape(href))
@@ -191,17 +192,19 @@ def test_resumes_stay_linked_to_their_jobs_and_evidence_after_restart(
 
     with TestClient(app) as client:
         configure_sources(client, *readers)
-        [action] = re.findall(r'<form action="([^"]+)" method="post">', client.get("/").text)
+        [action] = re.findall(r'<form action="([^"]+)" method="post" ', client.get("/").text)
         assert client.post(action, follow_redirects=False).status_code == 303
         assert draft_calls == review_calls == []
         for source, job in jobs.items():
             assert fetch_version(client, source, job.external_id).status_code == 404
             detail = client.get("/historico/vaga", params={"source": source, "external_id": job.external_id})
             [generate_href] = re.findall(
-                r'<form action="([^"]+)" method="post"><button type="submit">Gerar currículo personalizado',
+                r'<form action="([^"]+)" method="post" [^>]+><button [^>]+>Gerar currículo personalizado',
                 detail.text,
             )
-            assert client.post(unescape(generate_href), follow_redirects=False).status_code == 303
+            generation = client.post(unescape(generate_href), headers={"Accept": "text/html"}, follow_redirects=False)
+            assert generation.status_code == 303
+            assert generation.headers["location"].endswith("#curriculo")
             response = fetch_version(client, source, job.external_id)
             assert response.status_code == 200, response.text
             versions[source] = response.json()
@@ -259,7 +262,7 @@ def test_manual_decisions_survive_restart_and_remove_jobs_from_recommendations(
             detail = client.get("/historico/vaga", params=params)
             assert job.description in detail.text
             [action_href] = re.findall(
-                rf'<form action="([^"]+)" method="post"><button type="submit">{action}</button>', detail.text
+                rf'<form action="([^"]+)" method="post"><button [^>]+>{action}</button>', detail.text
             )
             saved = client.post(unescape(action_href), follow_redirects=False)
             assert saved.status_code == 303
@@ -276,7 +279,7 @@ def test_manual_decisions_survive_restart_and_remove_jobs_from_recommendations(
         for _, job, _, result in decisions:
             assert job.title not in panel
             assert job.title in history and result in history
-        assert "Nenhuma vaga recomendada para analisar." in panel
+        assert "Nenhuma vaga recomendada." in panel
         assert client.post("/historico/vaga/decisao", params={
             "source": JobSource.PROGRAMATHOR, "external_id": first_job.external_id, "decision": "completed",
         }).status_code == 409
@@ -364,9 +367,11 @@ def test_resume_recovers_from_usage_exhaustion_after_restart(
         with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
             configure_sources(client, source)
             assert client.post("/api/coletas").status_code == 200
-            response = request_version(client, source, job.external_id)
+            response = request_version(client, source, job.external_id, browser=True)
             assert response.status_code == 503, response.text
-            assert pause_detail in response.json()["detail"]
+            assert "Geração do currículo pausada." in response.text
+            assert pause_detail in response.text
+            assert "Gerar currículo personalizado" in response.text
             assert fetch_version(client, source, job.external_id).status_code == 404
 
         [paused] = connection.execute(history_query).fetchall()

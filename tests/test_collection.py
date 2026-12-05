@@ -7,7 +7,9 @@ from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 
 from app.collection import SourceJob
+from app.codex_cli import CodexUsagePausedError
 from app.main import create_app
+from app.public_sources import SourceReadError
 from app.settings import JobSource
 
 
@@ -75,3 +77,36 @@ def test_manual_collection_queries_only_enabled_source_and_preserves_job_after_r
             """
         ).fetchall()
     assert saved_jobs == [{**new_job, "collected_at": collected_at}]
+
+
+def test_manual_collection_displays_no_sources_and_recovers_from_failures(
+    empty_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    reader = Mock(side_effect=[
+        SourceReadError("Falha no feed simulado."),
+        CodexUsagePausedError("Franquia simulada indisponível."),
+        [],
+    ])
+    browser = {"Accept": "text/html"}
+
+    with TestClient(create_app(source_readers={JobSource.PROGRAMATHOR: reader})) as client:
+        empty = client.post("/coletas", headers=browser)
+        assert "Nenhuma fonte consultada." in empty.text
+        reader.assert_not_called()
+
+        settings = {"enabled_sources": ["Programathor"], "blocked_data": [], "requirements": [], "preferences": []}
+        assert client.put("/api/configuracoes", json=settings).status_code == 204
+        for code, title, detail in (
+            (502, "Falha durante a busca.", "Falha no feed simulado."),
+            (503, "Busca pausada pelo Codex.", "Franquia simulada indisponível."),
+        ):
+            response = client.post("/coletas", headers=browser)
+            assert response.status_code == code
+            assert response.headers["content-type"].startswith("text/html")
+            assert title in response.text and detail in response.text
+            assert "Buscar vagas</button>" in response.text
+
+        completed = client.post("/coletas", headers=browser)
+        assert completed.status_code == 200
+        assert "Busca concluída." in completed.text

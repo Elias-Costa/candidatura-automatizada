@@ -17,6 +17,7 @@ from app.resume_generation import ResumeClaim, generate_resume, read_resume_vers
 from app.resume_pdf import render_resume_pdf
 from app.review_queue import is_openable_job_link, job_query
 from app.settings import JobSource
+from app.web_ui import accepts_html, action_notice, portal_links
 
 router = APIRouter()
 history_template = Template(Path(__file__).with_name("history.html").read_text(encoding="utf-8"))
@@ -73,7 +74,7 @@ class JobHistory(JobHistoryEntry):
             return "Aguardando análise"
         if self.triage_status == "discarded" or (self.profile_is_current and self.profile_decision == "discarded"):
             return "Descartada na triagem"
-        return "Para analisar" if self.can_generate_resume else "Coletada"
+        return "Recomendada" if self.can_generate_resume else "Coletada"
 
     @property
     def can_generate_resume(self) -> bool:
@@ -132,9 +133,17 @@ def _timestamp(value: datetime | None) -> str | None:
     return value.isoformat(sep=" ", timespec="seconds") if value is not None else None
 
 
-def _render_history(title: str, content: str) -> HTMLResponse:
+def _render_history(
+    title: str, content: str, *, intro: str = "", current: bool = False, status_code: int = 200
+) -> HTMLResponse:
     return HTMLResponse(
-        history_template.substitute(title=escape(title), content=content),
+        history_template.substitute(
+            title=escape(title),
+            intro=intro or f'<h1 class="page-heading">{escape(title)}</h1>',
+            content=content,
+            history_current=' aria-current="page"' if current else "",
+        ),
+        status_code=status_code,
         headers={"Cache-Control": "no-store"},
     )
 
@@ -151,7 +160,12 @@ def history_index(request: Request) -> HTMLResponse:
         ).fetchall()
 
     if not rows:
-        return _render_history("Histórico de vagas", "<p>Nenhuma vaga coletada.</p>")
+        return _render_history(
+            "Histórico de vagas",
+            '<div class="empty-state"><p>Nenhuma vaga coletada.</p>'
+            '<a class="action-link" href="/">Ir ao painel</a></div>',
+            current=True,
+        )
 
     entries = []
     for row in rows:
@@ -159,12 +173,14 @@ def history_index(request: Request) -> HTMLResponse:
         query = job_query(job.source, job.external_id)
         result = manual_results.get(row["manual_status"])
         entries.append(
-            f'<li><a href="/historico/vaga?{escape(query)}">{escape(job.title)}</a>'
-            f'<p>{escape(job.company)} · {escape(job.source.value)}</p>'
-            + (f"<p>{result}</p>" if result else "")
+            f'<li><h2 class="job-title"><a href="/historico/vaga?{escape(query)}">{escape(job.title)}</a></h2>'
+            f'<p class="meta">{escape(job.company)} · {escape(job.source.value)}</p>'
+            + (f'<p class="job-status">{result}</p>' if result else "")
             + "</li>"
         )
-    return _render_history("Histórico de vagas", '<ul class="jobs">' + "".join(entries) + "</ul>")
+    return _render_history(
+        "Histórico de vagas", f'<ul class="job-list" role="list">{"".join(entries)}</ul>', current=True
+    )
 
 
 @router.get("/historico/vaga", response_class=HTMLResponse, include_in_schema=False)
@@ -172,19 +188,27 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
     job = read_job_history(request.app.state.database_url, source, external_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Vaga não encontrada no histórico.")
+    return _render_job_detail(request, job)
 
-    openable = is_openable_job_link(job.link)
+
+def _render_job_detail(
+    request: Request, job: JobHistory, *, notice: str = "", status_code: int = 200
+) -> HTMLResponse:
     query = escape(job_query(job.source, job.external_id))
-    origin = _description_list(
-        ("Empresa", job.company),
-        ("Fonte", job.source.value),
-        ("Link do anúncio", job.link if not openable else None),
-        ("Coleta", _timestamp(job.collected_at)),
+    resume_shortcut = (
+        '<a class="action-link" href="#curriculo">Ir para currículo</a>'
+        if job.can_generate_resume or job.resume_version_id is not None else ""
     )
-    if openable:
-        origin += f'<p><a href="{escape(job.link)}">Abrir anúncio</a></p>'
-    if job.application_link and is_openable_job_link(job.application_link):
-        origin += f'<p><a href="{escape(job.application_link)}">Abrir candidatura</a></p>'
+    intro = (
+        '<a class="back-link" href="/historico">Voltar ao histórico</a>'
+        f'<div class="job-header"><h1>{escape(job.title)}</h1>'
+        f'<p class="meta">{escape(job.company)} · {escape(job.source.value)}</p>'
+        f'{portal_links(job.link, job.application_link)}{resume_shortcut}</div>'
+    )
+    origin = _description_list(
+        ("Coleta", _timestamp(job.collected_at)),
+        ("Link do anúncio", job.link if not is_openable_job_link(job.link) else None),
+    )
     selection = _description_list(
         ("Triagem", job.triage_reason if job.triage_reason != job.review_reason else None),
         ("Motivo da seleção", job.profile_reason if job.profile_is_current and job.profile_decision == "selected" else None),
@@ -201,6 +225,7 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
         ("Confirmação do portal", _timestamp(job.application_confirmed_at)),
         ("Comprovante", job.application_receipt),
     )
+    can_request_resume = job.can_generate_resume and not job.checked_resume_claims and request.app.state.profile_screening
     resume = "<p>Nenhuma versão registrada.</p>"
     if job.resume_version_id is not None:
         version_label = "Versão vinculada à tentativa" if job.application_attempt_id else "Versão preparada"
@@ -208,48 +233,78 @@ def history_detail(request: Request, source: JobSource, external_id: str) -> HTM
             f"<li><p>{escape(claim.text)}</p>{_description_list(('Trecho de evidência', claim.evidence))}</li>"
             for claim in job.resume_claims or []
         )
-        resume = _description_list((version_label, str(job.resume_version_id))) + f"<ul>{claims}</ul>"
+        resume = _description_list((version_label, str(job.resume_version_id)))
         if job.checked_resume_claims:
             resume += (
-                f'<p><a href="/historico/vaga/curriculo?{query}">Baixar currículo conferido (PDF)</a></p>'
+                f'<div class="actions"><a href="/historico/vaga/curriculo?{query}">Baixar currículo conferido (PDF)</a></div>'
             )
-    can_request_resume = job.can_generate_resume and not job.checked_resume_claims and request.app.state.profile_screening
+        if claims:
+            resume += f'<ul class="resume-evidence">{claims}</ul>'
     if job.resume_usage_paused_at is not None:
         label = "Pausa anterior pelo Codex" if job.checked_resume_claims else "Geração pausada pelo Codex"
-        resume += _description_list((label, _timestamp(job.resume_usage_paused_at)))
+        resume += f'<div class="description-group">{_description_list((label, _timestamp(job.resume_usage_paused_at)))}</div>'
         if can_request_resume:
             resume += "<p>Quando o uso do Codex voltar a estar disponível, solicite a geração novamente.</p>"
-    actions = []
     if can_request_resume:
-        actions.append(
-            f'<form action="/historico/vaga/curriculo?{query}" method="post">'
-            '<button type="submit">Gerar currículo personalizado</button></form>'
+        resume += (
+            f'<div class="actions"><form action="/historico/vaga/curriculo?{query}" method="post" '
+            'data-pending="Gerando e conferindo o currículo…" data-status="resume-status">'
+            '<button type="submit" class="primary">Gerar currículo personalizado</button></form></div>'
+            '<p id="resume-status" class="live-status" role="status"></p>'
         )
+    elif job.can_generate_resume and not job.checked_resume_claims:
+        resume += "<p>Configure o perfil local para gerar um currículo personalizado.</p>"
+
+    decision_controls = ""
     if job.manual_status is None:
-        for decision, label in (("discarded", "Descartar"), ("completed", "Marcar como candidatura concluída")):
-            actions.append(
-                f'<form action="/historico/vaga/decisao?{query}&amp;decision={decision}" method="post">'
-                f'<button type="submit">{label}</button></form>'
-            )
-    action_section = (
-        '<section><h2>Decisão sobre a vaga</h2><div class="actions">' + "".join(actions) + "</div></section>"
-        if actions else ""
-    )
+        decision_controls = (
+            '<p class="hint description-group">Registre a conclusão depois de se candidatar no portal.</p>'
+            '<div class="actions">'
+            f'<form action="/historico/vaga/decisao?{query}&amp;decision=completed" method="post">'
+            '<button type="submit">Marcar como candidatura concluída</button></form>'
+            f'<form action="/historico/vaga/decisao?{query}&amp;decision=discarded" method="post">'
+            '<button type="submit" class="destructive">Descartar</button></form></div>'
+        )
 
     return _render_history(
         job.title,
-        '<p><a href="/historico">Voltar ao histórico</a></p>'
-        f"<section><h2>Origem</h2>{origin}</section>"
-        f'<section><h2>Descrição</h2><p class="job-description">{escape(job.description)}</p></section>'
-        + (f"<section><h2>Triagem e seleção</h2>{selection}</section>" if selection else "")
-        + f"<section><h2>Currículo</h2>{resume}</section>"
-        + f"<section><h2>Resultado da candidatura</h2>{outcome}</section>"
-        + action_section,
+        f'{notice}<div class="stack">'
+        '<section id="resultado" class="panel" tabindex="-1" aria-labelledby="result-title">'
+        f'<h2 id="result-title">Situação da vaga</h2>{outcome}{decision_controls}</section>'
+        '<div class="layout"><div class="stack">'
+        f'<section class="panel"><h2>Descrição</h2><p class="job-description">{escape(job.description)}</p></section>'
+        + (f'<section class="panel"><h2>Triagem e seleção</h2>{selection}</section>' if selection else "")
+        + '</div><div class="stack">'
+        + '<section class="panel" id="curriculo" tabindex="-1" aria-labelledby="resume-title">'
+        + f'<h2 id="resume-title">Currículo</h2>{resume}</section>'
+        + f'<section class="panel"><h2>Origem</h2>{origin}</section></div></div></div>',
+        intro=intro,
+        status_code=status_code,
     )
 
 
-@router.post("/historico/vaga/decisao", include_in_schema=False)
-def decide_job(request: Request, source: JobSource, external_id: str, decision: ManualDecision) -> RedirectResponse:
+def _job_action_error(
+    request: Request, source: JobSource, external_id: str, code: int, title: str, detail: str
+) -> HTMLResponse:
+    if not accepts_html(request):
+        raise HTTPException(code, detail=detail)
+
+    notice = action_notice(title, detail, warning=True)
+    job = read_job_history(request.app.state.database_url, source, external_id)
+    if job is None:
+        return _render_history(
+            "Vaga indisponível",
+            f'{notice}<a class="back-link" href="/historico">Voltar ao histórico</a>',
+            status_code=code,
+        )
+    return _render_job_detail(request, job, notice=notice, status_code=code)
+
+
+@router.post("/historico/vaga/decisao", include_in_schema=False, response_model=None)
+def decide_job(
+    request: Request, source: JobSource, external_id: str, decision: ManualDecision
+) -> HTMLResponse | RedirectResponse:
+    exists = None
     with psycopg.connect(request.app.state.database_url, connect_timeout=5) as connection:
         result = connection.execute(
             """
@@ -264,16 +319,20 @@ def decide_job(request: Request, source: JobSource, external_id: str, decision: 
                 "SELECT 1 FROM candidatura.jobs WHERE source = %s AND external_id = %s",
                 (source.value, external_id),
             ).fetchone()
-            if exists is None:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Vaga não encontrada no histórico.")
-            raise HTTPException(status.HTTP_409_CONFLICT, detail="A vaga já tem uma decisão registrada.")
+    if result.rowcount == 0:
+        code, detail = (
+            (status.HTTP_404_NOT_FOUND, "Vaga não encontrada no histórico.")
+            if exists is None else (status.HTTP_409_CONFLICT, "A vaga já tem uma decisão registrada.")
+        )
+        return _job_action_error(request, source, external_id, code, "Decisão não registrada.", detail)
+    fragment = "#resultado" if accepts_html(request) else ""
     return RedirectResponse(
-        f"/historico/vaga?{job_query(source, external_id)}", status_code=status.HTTP_303_SEE_OTHER
+        f"/historico/vaga?{job_query(source, external_id)}{fragment}", status_code=status.HTTP_303_SEE_OTHER
     )
 
 
-@router.post("/historico/vaga/curriculo", include_in_schema=False)
-def request_resume(request: Request, source: JobSource, external_id: str) -> RedirectResponse:
+@router.post("/historico/vaga/curriculo", include_in_schema=False, response_model=None)
+def request_resume(request: Request, source: JobSource, external_id: str) -> HTMLResponse | RedirectResponse:
     database_url = request.app.state.database_url
     screening = request.app.state.profile_screening
     with psycopg.connect(database_url, connect_timeout=5, row_factory=dict_row) as connection:
@@ -282,21 +341,37 @@ def request_resume(request: Request, source: JobSource, external_id: str) -> Red
             (source.value, external_id),
         ).fetchone()
     if row is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Vaga não encontrada no histórico.")
+        return _job_action_error(
+            request, source, external_id, status.HTTP_404_NOT_FOUND,
+            "Currículo indisponível.", "Vaga não encontrada no histórico.",
+        )
     if screening is None:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="Configure o perfil para gerar o currículo.")
+        return _job_action_error(
+            request, source, external_id, status.HTTP_409_CONFLICT,
+            "Currículo indisponível.", "Configure o perfil para gerar o currículo.",
+        )
     job = CollectedJob.model_validate(row)
     try:
         generate_resume(database_url, job, screening.evidence)
     except CodexUsagePausedError as error:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(error)) from error
+        return _job_action_error(
+            request, source, external_id, status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Geração do currículo pausada.", str(error),
+        )
     except CodexCliError as error:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
+        return _job_action_error(
+            request, source, external_id, status.HTTP_502_BAD_GATEWAY,
+            "Falha ao gerar o currículo.", str(error),
+        )
     version = read_resume_version(database_url, source, external_id)
     if version is None or not version.fidelity_checked:
-        raise HTTPException(status.HTTP_409_CONFLICT, detail="A vaga precisa estar entre as recomendações ativas.")
+        return _job_action_error(
+            request, source, external_id, status.HTTP_409_CONFLICT,
+            "Currículo indisponível.", "A vaga precisa estar entre as recomendações ativas.",
+        )
+    fragment = "#curriculo" if accepts_html(request) else ""
     return RedirectResponse(
-        f"/historico/vaga?{job_query(source, external_id)}", status_code=status.HTTP_303_SEE_OTHER
+        f"/historico/vaga?{job_query(source, external_id)}{fragment}", status_code=status.HTTP_303_SEE_OTHER
     )
 
 

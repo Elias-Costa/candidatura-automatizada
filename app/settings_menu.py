@@ -7,9 +7,10 @@ from fastapi import APIRouter, Request, Response, status
 from fastapi.responses import HTMLResponse
 
 from app.collection_schedule import read_last_daily_collection
-from app.review_queue import is_openable_job_link, job_query, read_recommended_jobs, read_review_jobs
+from app.review_queue import job_query, read_recommended_jobs, read_review_jobs
 from app.settings import JobSource, Settings, read_settings, write_settings
 from app.triage import criteria_keys
+from app.web_ui import action_notice, portal_links
 
 router = APIRouter()
 menu_template = Template(Path(__file__).with_name("settings.html").read_text(encoding="utf-8"))
@@ -45,56 +46,46 @@ def _daily_collection_summary(database_url: str, daily_time: time | None) -> str
     return f"<p>{schedule}</p><p>Último disparo em {started_at}.</p>{result}"
 
 
-@router.get("/", response_class=HTMLResponse, include_in_schema=False)
-def settings_menu(request: Request) -> HTMLResponse:
+def _job_list(jobs: list[str], empty: str) -> str:
+    return f'<ul class="job-list" role="list">{"".join(jobs)}</ul>' if jobs else empty
+
+
+def _job_card(source: JobSource, external_id: str, title: str, company: str, reason: str, links: str) -> str:
+    query = escape(job_query(source, external_id))
+    return (
+        f'<li><h3 class="job-title"><a href="/historico/vaga?{query}">{escape(title)}</a></h3>'
+        f'<p class="meta">{escape(company)} · {escape(source.value)}</p>'
+        f'<p class="job-reason">{escape(reason)}</p>{links}</li>'
+    )
+
+
+def render_panel(request: Request, *, notice: str = "", status_code: int = 200) -> HTMLResponse:
     database_url = request.app.state.database_url
     settings = read_settings(database_url)
     # Leia o resultado antes das vagas para que uma varredura concluída já apareça nas listas.
     daily_collection = _daily_collection_summary(database_url, request.app.state.daily_collection_time)
     source_options = []
-    for source in JobSource:
+    source_readers = request.app.state.source_readers
+    for source in sorted(JobSource, key=lambda source: source not in source_readers):
         label = escape(source.value)
         checked = " checked" if source in settings.enabled_sources else ""
+        integration = "<small>Coleta disponível</small>" if source in source_readers else ""
         source_options.append(
-            f'<label><input type="checkbox" name="enabled_sources" '
-            f'value="{label}"{checked}> {label}</label>'
+            f'<label class="check-option"><input type="checkbox" name="enabled_sources" '
+            f'value="{label}"{checked}> <span>{label}{integration}</span></label>'
         )
 
-    review_items = []
-    for job in read_review_jobs(database_url):
-        title = escape(job.title)
-        if is_openable_job_link(job.link):
-            title = f'<a href="{escape(job.link)}">{title}</a>'
-        review_items.append(
-            f"<li><h3>{title}</h3><p>{escape(job.company)}</p>"
-            f"<p>{escape(job.triage_reason)}</p></li>"
-        )
-    review_queue = (
-        f'<ul class="review-list">{"".join(review_items)}</ul>'
-        if review_items
-        else '<p class="empty-state">Nenhuma vaga aguardando análise.</p>'
-    )
-
-    recommended_items = []
-    for job in read_recommended_jobs(database_url, list(criteria_keys(settings.preferences))):
-        query = escape(job_query(job.source, job.external_id))
-        links = []
-        if job.application_link and is_openable_job_link(job.application_link):
-            links.append(f'<a href="{escape(job.application_link)}">Abrir candidatura</a>')
-        if is_openable_job_link(job.link):
-            links.append(f'<a href="{escape(job.link)}">Abrir anúncio</a>')
-        recommended_items.append(
-            f'<li><h3><a href="/historico/vaga?{query}">{escape(job.title)}</a></h3>'
-            f"<p>{escape(job.company)} · {escape(job.source.value)}</p>"
-            f"<p>{escape(job.reason)}</p>"
-            + (f'<p>{" ".join(links)}</p>' if links else "")
-            + "</li>"
-        )
-    recommendations = (
-        f'<ul class="review-list">{"".join(recommended_items)}</ul>'
-        if recommended_items
-        else '<p class="empty-state">Nenhuma vaga recomendada para analisar.</p>'
-    )
+    review_items = [
+        _job_card(job.source, job.external_id, job.title, job.company, job.triage_reason, portal_links(job.link))
+        for job in read_review_jobs(database_url)
+    ]
+    recommended_items = [
+        _job_card(job.source, job.external_id, job.title, job.company, job.reason, portal_links(job.link, job.application_link))
+        for job in read_recommended_jobs(database_url, list(criteria_keys(settings.preferences)))
+    ]
+    empty_recommendations = "<p>Nenhuma vaga recomendada.</p>"
+    if request.app.state.profile_screening is None:
+        empty_recommendations += "<p>Configure o perfil local para receber recomendações por aderência.</p>"
 
     return HTMLResponse(
         menu_template.substitute(
@@ -104,11 +95,28 @@ def settings_menu(request: Request) -> HTMLResponse:
             requirements=escape("\n".join(settings.requirements)),
             preferences=escape("\n".join(settings.preferences)),
             daily_collection=daily_collection,
-            review_queue=review_queue,
-            recommendations=recommendations,
+            collection_notice=notice,
+            review_queue=_job_list(review_items, '<p class="empty-state">Nenhuma vaga aguardando análise.</p>'),
+            recommendations=_job_list(recommended_items, f'<div class="empty-state">{empty_recommendations}</div>'),
         ),
+        status_code=status_code,
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.get("/", response_class=HTMLResponse, include_in_schema=False)
+def settings_menu(request: Request) -> HTMLResponse:
+    result = request.query_params.get("busca")
+    notice = ""
+    if result == "concluida":
+        notice = action_notice("Busca concluída.", "Confira as recomendações e as vagas para analisar abaixo.")
+    elif result == "sem-fontes":
+        notice = action_notice(
+            "Nenhuma fonte consultada.",
+            "Habilite uma fonte com coleta disponível nas configurações, salve e busque novamente.",
+            warning=True,
+        )
+    return render_panel(request, notice=notice)
 
 
 @router.put("/api/configuracoes", status_code=status.HTTP_204_NO_CONTENT)

@@ -215,7 +215,7 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
         assert python_job.description not in calls
         filtered_panel = client.get("/").text
         assert "Dados bloqueados solicitados no anúncio: RG" in filtered_panel
-        assert "Abrir anúncio" not in filtered_panel
+        assert f'href="{python_job.link}">Abrir anúncio</a>' in filtered_panel
 
     with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
         assert client.get("/").text == filtered_panel

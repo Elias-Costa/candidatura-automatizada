@@ -8,7 +8,8 @@ from pathlib import Path
 import psycopg
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from app.codex_cli import CodexCliError, CodexUsagePausedError
@@ -20,7 +21,8 @@ from app.public_sources import SourceReadError, read_remote_ok, read_we_work_rem
 from app.profile_screening import ProfileScreening
 from app.resume_generation import ResumeVersion, read_resume_version
 from app.settings import JobSource
-from app.settings_menu import router as settings_menu
+from app.settings_menu import render_panel, router as settings_menu
+from app.web_ui import accepts_html, action_notice
 
 
 def _read_local_profile() -> ProfileScreening | None:
@@ -101,9 +103,22 @@ def run_collection(request: Request) -> CollectionResult:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
 
 
-def collect_from_panel(request: Request) -> RedirectResponse:
-    run_collection(request)
-    return RedirectResponse("/#vagas-recomendadas", status_code=status.HTTP_303_SEE_OTHER)
+def collect_from_panel(request: Request) -> HTMLResponse | RedirectResponse:
+    browser = accepts_html(request)
+    try:
+        result = run_collection(request)
+    except HTTPException as error:
+        if not browser:
+            raise
+        title = "Busca pausada pelo Codex." if error.status_code == 503 else "Falha durante a busca."
+        notice = action_notice(title, str(error.detail), warning=True)
+        return render_panel(request, notice=notice, status_code=error.status_code)
+
+    destination = "/#vagas-recomendadas"
+    if browser:
+        outcome = "concluida" if result.queried_sources else "sem-fontes"
+        destination = f"/?busca={outcome}#resultado-da-acao"
+    return RedirectResponse(destination, status_code=status.HTTP_303_SEE_OTHER)
 
 
 def get_resume_version(request: Request, source: JobSource, external_id: str) -> ResumeVersion:
@@ -126,7 +141,8 @@ def create_app(
     app.add_api_route("/health", health, methods=["GET"])
     app.add_api_route("/api/coletas", run_collection, methods=["POST"])
     app.add_api_route("/api/curriculos", get_resume_version, methods=["GET"])
-    app.add_api_route("/coletas", collect_from_panel, methods=["POST"], include_in_schema=False)
+    app.add_api_route("/coletas", collect_from_panel, methods=["POST"], include_in_schema=False, response_model=None)
+    app.mount("/static", StaticFiles(directory=Path(__file__).with_name("static")), name="static")
     app.include_router(settings_menu)
     app.include_router(job_history)
     return app

@@ -3,169 +3,114 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Candidatura automatizada</title>
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: #f3f5f8;
-      color: #172033;
-      font-family: system-ui, sans-serif;
-      line-height: 1.5;
-    }
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 0.5rem 1.25rem;
-      background: #fff;
-      border-bottom: 1px solid #d6dce5;
-      color: #293750;
-      font-weight: 700;
-      padding: 1rem max(1.25rem, calc((100vw - 62rem) / 2));
-    }
-    a { color: #244cbc; text-underline-offset: 0.2em; }
-    header nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
-    main { max-width: 64.5rem; margin: auto; padding: 2rem 1.25rem 3rem; }
-    h1 { margin: 0 0 1.25rem; font-size: 2rem; }
-    .settings { display: grid; grid-template-columns: minmax(13rem, 1fr) 2fr; gap: 1rem; }
-    fieldset, .lists {
-      min-width: 0;
-      margin: 0;
-      padding: 1.25rem;
-      border: 1px solid #d6dce5;
-      border-radius: 0.75rem;
-      background: #fff;
-    }
-    legend, label { font-weight: 600; }
-    .settings > fieldset label { display: flex; align-items: center; gap: 0.5rem; min-height: 2rem; font-weight: 400; }
-    input[type="checkbox"] { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: #244cbc; }
-    .lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
-    .lists p { grid-column: 1 / -1; margin: 0; color: #4b586d; }
-    textarea {
-      display: block;
-      width: 100%;
-      margin-top: 0.35rem;
-      padding: 0.6rem;
-      border: 1px solid #8592a7;
-      border-radius: 0.35rem;
-      color: inherit;
-      font: inherit;
-    }
-    textarea { min-height: 6rem; resize: vertical; }
-    .actions { display: flex; align-items: center; gap: 1rem; margin-top: 1.25rem; }
-    button {
-      padding: 0.65rem 1.1rem;
-      border: 0;
-      border-radius: 0.35rem;
-      background: #244cbc;
-      color: #fff;
-      font: inherit;
-      font-weight: 700;
-      cursor: pointer;
-    }
-    button:disabled { opacity: 0.65; cursor: wait; }
-    #save-status { margin: 0; }
-    .review { margin-top: 2.5rem; scroll-margin-top: 1.25rem; }
-    .review-heading {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem 1rem;
-      margin-bottom: 1rem;
-    }
-    .review-heading h2 { margin: 0; }
-    .review-list { display: grid; gap: 0.75rem; margin: 0; padding: 0; list-style: none; }
-    .review-list li, .empty-state, .daily-collection {
-      margin: 0;
-      padding: 1.25rem;
-      border: 1px solid #d6dce5;
-      border-radius: 0.75rem;
-      background: #fff;
-      overflow-wrap: anywhere;
-    }
-    .review-list h3 { margin: 0; font-size: 1.125rem; }
-    .review-list p { margin: 0.3rem 0 0; color: #4b586d; }
-    .review-list p a + a { margin-left: 1rem; }
-    main > section:first-child { margin-top: 0; margin-bottom: 2rem; }
-    .daily-collection { margin-top: 2.5rem; }
-    .daily-collection h2 { margin: 0 0 0.5rem; font-size: 1.25rem; }
-    .daily-collection p { margin: 0.3rem 0 0; }
-    @media (max-width: 42rem) {
-      .settings, .lists { grid-template-columns: 1fr; }
-      .actions { flex-wrap: wrap; }
-    }
-  </style>
+  <title>Painel de vagas · Candidatura automatizada</title>
+  <link rel="stylesheet" href="/static/painel.css">
+  <script src="/static/acoes.js" defer></script>
 </head>
 <body>
-  <header>
-    <span>Candidatura automatizada</span>
-    <nav aria-label="Painel">
-      <a href="#vagas-recomendadas">Vagas recomendadas</a>
-      <a href="#vagas-para-analisar">Vagas para analisar</a>
-      <a href="/historico">Histórico de vagas</a>
-    </nav>
+  <a class="button skip-link" href="#conteudo">Ir para o conteúdo</a>
+  <header class="topbar">
+    <div class="container">
+      <span class="brand">Candidatura automatizada</span>
+      <nav class="nav" aria-label="Principal">
+        <a href="/" aria-current="page">Painel</a>
+        <a href="/historico">Histórico de vagas</a>
+        <a href="#configuracoes">Configurações</a>
+      </nav>
+    </div>
   </header>
-  <main>
-    <section id="vagas-recomendadas" class="review" aria-labelledby="recommendations-title">
-      <div class="review-heading">
-        <h2 id="recommendations-title">Vagas recomendadas</h2>
-        <form action="/coletas" method="post">
-          <button type="submit">Buscar vagas</button>
-        </form>
+  <main id="conteudo" class="container" tabindex="-1">
+    <div class="page-heading">
+      <div>
+        <h1>Painel de vagas</h1>
+        <a class="action-link" href="#vagas-para-analisar">Ir para vagas para analisar</a>
       </div>
-      $recommendations
-    </section>
-    <h1>Configurações</h1>
-    <form id="settings-form" method="post">
-      <div class="settings">
-        <fieldset>
-          <legend>Fontes de busca</legend>
-          $source_options
-        </fieldset>
-        <div class="lists">
-          <p>Digite um item por linha.</p>
-          <p>Use <strong>Trabalho remoto</strong> para exigir ou priorizar vagas remotas.</p>
-          <div>
-            <label>
-              <input type="checkbox" name="filter_blocked_data"$filter_blocked_data_checked>
-              Filtrar anúncios que pedem dados bloqueados
-            </label>
-            <label>Dados bloqueados
-              <textarea name="blocked_data">$blocked_data</textarea>
-            </label>
+      <form action="/coletas" method="post" data-pending="Buscando vagas nas fontes habilitadas…" data-status="collection-status">
+        <button type="submit" class="primary">Buscar vagas</button>
+      </form>
+    </div>
+    <p id="collection-status" class="live-status" role="status"></p>
+    $collection_notice
+    <div class="layout">
+      <div class="stack">
+        <section id="vagas-recomendadas" aria-labelledby="recommendations-title">
+          <div class="section-heading">
+            <h2 id="recommendations-title">Vagas recomendadas</h2>
           </div>
-          <label>Condições obrigatórias
-            <textarea name="requirements">$requirements</textarea>
-          </label>
-          <label>Preferências de classificação
-            <textarea name="preferences">$preferences</textarea>
-          </label>
+          $recommendations
+        </section>
+        <section id="vagas-para-analisar" class="review-jobs" aria-labelledby="review-title">
+          <div class="section-heading">
+            <h2 id="review-title">Vagas para analisar</h2>
+          </div>
+          $review_queue
+        </section>
+      </div>
+      <section class="panel" aria-labelledby="daily-collection-title">
+        <h2 id="daily-collection-title">Varredura agendada</h2>
+        $daily_collection
+      </section>
+    </div>
+    <section id="configuracoes" class="settings-section" aria-labelledby="settings-title">
+      <div class="section-heading">
+        <h2 id="settings-title">Configurações</h2>
+      </div>
+      <form id="settings-form" method="post">
+        <div class="settings-grid">
+          <fieldset class="panel" aria-describedby="sources-help">
+            <legend>Fontes de busca</legend>
+            <p id="sources-help" class="hint">A busca consulta as fontes habilitadas que têm integração de coleta.</p>
+            <div class="sources">
+              $source_options
+            </div>
+          </fieldset>
+          <div class="stack">
+            <fieldset class="panel" aria-describedby="criteria-help">
+              <legend>Critérios de triagem</legend>
+              <p id="criteria-help" class="hint">Digite um item por linha. Use <strong>Trabalho remoto</strong> para exigir ou priorizar vagas remotas.</p>
+              <div class="text-fields">
+                <div>
+                  <label for="requirements">Condições obrigatórias</label>
+                  <textarea id="requirements" aria-describedby="criteria-help" name="requirements">$requirements</textarea>
+                </div>
+                <div>
+                  <label for="preferences">Preferências de classificação</label>
+                  <textarea id="preferences" aria-describedby="criteria-help" name="preferences">$preferences</textarea>
+                </div>
+              </div>
+            </fieldset>
+            <fieldset class="panel">
+              <legend>Filtro de dados no anúncio</legend>
+              <label class="check-option">
+                <input type="checkbox" name="filter_blocked_data"$filter_blocked_data_checked>
+                Filtrar anúncios que pedem dados bloqueados
+              </label>
+              <div class="text-fields">
+                <div>
+                  <label for="blocked-data">Dados bloqueados</label>
+                  <p id="blocked-data-help" class="hint">Digite um dado por linha.</p>
+                  <textarea id="blocked-data" aria-describedby="blocked-data-help" name="blocked_data">$blocked_data</textarea>
+                </div>
+              </div>
+            </fieldset>
+          </div>
         </div>
-      </div>
-      <div class="actions">
-        <button type="submit">Salvar configurações</button>
-        <p id="save-status" role="status"></p>
-      </div>
-    </form>
-    <section class="daily-collection" aria-labelledby="daily-collection-title">
-      <h2 id="daily-collection-title">Varredura agendada</h2>
-      $daily_collection
-    </section>
-    <section id="vagas-para-analisar" class="review" aria-labelledby="review-title">
-      <div class="review-heading">
-        <h2 id="review-title">Vagas para analisar</h2>
-      </div>
-      $review_queue
+        <div class="actions settings-actions">
+          <button type="submit" class="primary">Salvar configurações</button>
+          <p id="save-status" class="live-status" role="status"></p>
+        </div>
+      </form>
     </section>
   </main>
   <script>
     const form = document.querySelector("#settings-form");
     const button = form.querySelector('button[type="submit"]');
     const saveStatus = document.querySelector("#save-status");
+    let editedDuringSave = false;
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
+      if (button.getAttribute("aria-disabled") === "true") return;
+
       const fields = new FormData(form);
       const settings = {
         enabled_sources: fields.getAll("enabled_sources"),
@@ -175,8 +120,9 @@
         settings[name] = fields.get(name).split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
       }
 
-      button.disabled = true;
-      saveStatus.textContent = "Salvando…";
+      editedDuringSave = false;
+      button.setAttribute("aria-disabled", "true");
+      saveStatus.textContent = "Salvando configurações…";
       try {
         const response = await fetch("/api/configuracoes", {
           method: "PUT",
@@ -184,11 +130,21 @@
           body: JSON.stringify(settings),
         });
         if (!response.ok) throw new Error();
-        saveStatus.textContent = "Configurações salvas.";
+        saveStatus.textContent = editedDuringSave
+          ? "Configurações salvas. Há alterações ainda não salvas."
+          : "Configurações salvas. A próxima busca usará essas opções.";
       } catch {
         saveStatus.textContent = "Falha ao salvar as configurações. Tente novamente.";
       } finally {
-        button.disabled = false;
+        button.removeAttribute("aria-disabled");
+      }
+    });
+
+    form.addEventListener("input", () => {
+      if (button.getAttribute("aria-disabled") === "true") {
+        editedDuringSave = true;
+      } else {
+        saveStatus.textContent = "";
       }
     });
   </script>

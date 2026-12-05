@@ -4,45 +4,23 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>$title · Candidatura automatizada</title>
-  <style>
-    * { box-sizing: border-box; }
-    body { margin: 0; background: #f3f5f8; color: #172033; font: 1rem/1.5 system-ui, sans-serif; }
-    header {
-      background: #fff;
-      border-bottom: 1px solid #d6dce5;
-      padding: 1rem max(1.25rem, calc((100vw - 62rem) / 2));
-      font-weight: 700;
-    }
-    a { color: #244cbc; text-underline-offset: 0.2em; }
-    main { max-width: 64.5rem; margin: auto; padding: 2rem 1.25rem 3rem; overflow-wrap: anywhere; }
-    h1 { margin: 0 0 1.25rem; font-size: 2rem; }
-    h2 { margin-top: 0; font-size: 1.25rem; }
-    .jobs { display: grid; gap: 0.75rem; margin: 0; padding: 0; list-style: none; }
-    section, .jobs li { padding: 1.25rem; border: 1px solid #d6dce5; border-radius: 0.75rem; background: #fff; }
-    section + section { margin-top: 0.75rem; }
-    .jobs p { margin: 0.3rem 0 0; color: #4b586d; }
-    dl { margin: 0; }
-    dt { font-weight: 600; }
-    dd { margin: 0 0 0.75rem; }
-    dd:last-child { margin-bottom: 0; }
-    .job-description { white-space: pre-line; }
-    .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
-    button {
-      padding: 0.6rem 0.85rem;
-      border: 1px solid #244cbc;
-      border-radius: 0.35rem;
-      color: #244cbc;
-      background: #fff;
-      font: inherit;
-      font-weight: 600;
-      cursor: pointer;
-    }
-  </style>
+  <link rel="stylesheet" href="/static/painel.css">
+  <script src="/static/acoes.js" defer></script>
 </head>
 <body>
-  <header><a href="/">Configurações</a></header>
-  <main>
-    <h1>$title</h1>
+  <a class="button skip-link" href="#conteudo">Ir para o conteúdo</a>
+  <header class="topbar">
+    <div class="container">
+      <span class="brand">Candidatura automatizada</span>
+      <nav class="nav" aria-label="Principal">
+        <a href="/">Painel</a>
+        <a href="/historico"$history_current>Histórico de vagas</a>
+        <a href="/#configuracoes">Configurações</a>
+      </nav>
+    </div>
+  </header>
+  <main id="conteudo" class="container" tabindex="-1">
+    $intro
     $content
   </main>
 </body>

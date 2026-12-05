@@ -40,25 +40,34 @@ def test_panel_opens_the_pending_job_and_preserves_it_after_restart_and_collecti
         panel = client.get("/")
         assert panel.status_code == 200
         assert "Nenhuma vaga aguardando análise." in panel.text
-        [collection_action] = re.findall(r'<form action="([^"]+)" method="post">', panel.text)
+        [collection_action] = re.findall(r'<form action="([^"]+)" method="post" ', panel.text)
         assert client.put("/api/configuracoes", json=settings).status_code == 204
 
-        collected_panel = client.post(collection_action, follow_redirects=True)
+        browser = {"Accept": "text/html"}
+        collected_panel = client.post(collection_action, headers=browser, follow_redirects=True)
         assert collected_panel.status_code == 200
         [redirect] = collected_panel.history
         assert redirect.status_code == 303
-        assert redirect.headers["location"] == "/#vagas-recomendadas"
+        assert redirect.headers["location"] == "/?busca=concluida#resultado-da-acao"
+        assert "Busca concluída." in collected_panel.text
         assert "Vagas para analisar</h2>" in collected_panel.text
+        assert collected_panel.text.index('id="vagas-para-analisar"') < collected_panel.text.index('id="configuracoes"')
         assert "Vaga elegível" not in collected_panel.text
         assert "Pesquisa &amp; Tecnologia" in collected_panel.text
         assert "Dados bloqueados solicitados no anúncio: RG" in collected_panel.text
-        [job_href] = re.findall(r'<h3><a href="([^"]+)">', collected_panel.text)
+        [detail_href] = re.findall(r'<h3 class="job-title"><a href="([^"]+)">', collected_panel.text)
+        detail = client.get(unescape(detail_href))
+        assert detail.status_code == 200
+        assert "Programathor" in detail.text
+        assert "Dados bloqueados solicitados no anúncio: RG" in detail.text
+        [job_href] = re.findall(r'<a href="([^"]+)">Abrir anúncio</a>', collected_panel.text)
         assert job_href == escape(link)
         assert listing.title in collected_panel.text
         with urlopen(unescape(job_href), timeout=5) as response:
             assert response.status == 200
             assert b"Vaga no portal simulado" in response.read()
         enabled_reader.assert_called_once_with()
+        panel_after_collection = client.get("/").text
 
     history_query = "SELECT * FROM candidatura.jobs ORDER BY source, external_id"
     with psycopg.connect(empty_database) as connection:
@@ -67,10 +76,10 @@ def test_panel_opens_the_pending_job_and_preserves_it_after_restart_and_collecti
 
     with TestClient(create_app(source_readers=readers)) as client:
         restarted_panel = client.get("/")
-        assert restarted_panel.text == collected_panel.text
+        assert restarted_panel.text == panel_after_collection
         repeated_panel = client.post(collection_action, follow_redirects=True)
         assert repeated_panel.status_code == 200
-        assert repeated_panel.text == collected_panel.text
+        assert repeated_panel.text == panel_after_collection
 
     with psycopg.connect(empty_database) as connection:
         assert connection.execute(history_query).fetchall() == original_history
