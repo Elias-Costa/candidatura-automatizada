@@ -46,6 +46,7 @@ def test_daily_schedule_shares_manual_triage_and_preserves_result_on_restart(
     settings = {
         "enabled_sources": ["Programathor"],
         "blocked_data": ["RG", "CPF"],
+        "filter_blocked_data": True,
         "authorized_destinations": [],
         "requirements": [],
         "preferences": [],

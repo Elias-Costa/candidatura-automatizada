@@ -19,6 +19,7 @@ REQUEST = re.compile(
 )
 ITEM_START = r"(?:^|,\s*|\s+(?:e|ou)\s+)"
 ITEM_PREFIX = r"(?:(?:o|a|os|as|seu|sua|seus|suas|um|uma|número|cópia|de|do|da|dos|das)\s+)*"
+BLOCKED_DATA_REASON_PREFIX = "Dados bloqueados solicitados no anúncio: "
 
 
 def has_remote_work_criterion(criteria: list[str]) -> bool:
@@ -42,7 +43,7 @@ def blocked_data_reason(description: str, blocked_data: list[str]) -> str | None
             matched_data.setdefault(term, label.strip())
 
     if matched_data:
-        return "Dados bloqueados solicitados no anúncio: " + ", ".join(matched_data.values())
+        return BLOCKED_DATA_REASON_PREFIX + ", ".join(matched_data.values())
     return None
 
 
@@ -54,7 +55,7 @@ def screen_job(
     remote_required: bool,
     remote_preferred: bool,
 ) -> tuple[str, str | None]:
-    if reason := blocked_data_reason(description, blocked_data):
+    if blocked_data and (reason := blocked_data_reason(description, blocked_data)):
         return "awaiting_review", reason
 
     if remote_required:

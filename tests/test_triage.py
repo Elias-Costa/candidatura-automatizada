@@ -34,6 +34,7 @@ def test_manual_collection_triages_blocked_requests_and_preserves_review_after_r
     settings = {
         "enabled_sources": ["Programathor"],
         "blocked_data": ["RG", "CPF"],
+        "filter_blocked_data": True,
         "authorized_destinations": [],
         "requirements": [],
         "preferences": [],
@@ -108,7 +109,9 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         )
         connection.execute("DROP TABLE candidatura.resume_versions")
         connection.execute("DROP TABLE candidatura.profile_assessments")
-        connection.execute("ALTER TABLE candidatura.settings DROP COLUMN application_answers")
+        connection.execute(
+            "ALTER TABLE candidatura.settings DROP COLUMN application_answers, DROP COLUMN filter_blocked_data"
+        )
         connection.execute("DROP TABLE candidatura.daily_collections")
         connection.execute("DELETE FROM candidatura.schema_migrations WHERE version > 3")
         connection.execute("UPDATE candidatura.settings SET enabled_sources = ARRAY['Programathor']")
@@ -122,15 +125,16 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         ).fetchone()
 
     with TestClient(create_app(source_readers=readers)) as client:
-        assert client.get("/health").json()["schema_version"] == 15
+        assert client.get("/health").json()["schema_version"] == 16
         response = client.post("/api/coletas")
         assert response.status_code == 200
         assert response.json()["new_jobs"] == []
+        assert [job["external_id"] for job in response.json()["eligible_jobs"]] == [listing.external_id]
 
     with psycopg.connect(empty_database) as connection:
         saved_jobs = connection.execute("SELECT * FROM candidatura.jobs").fetchall()
     assert saved_jobs == [
-        (*original_job, "awaiting_review", "Dados bloqueados solicitados no anúncio: RG",
+        (*original_job, "ready_for_screening", None,
          None, None, None, None, None,
          None, None, None, None, None,
          None, None, None)
@@ -174,6 +178,7 @@ def test_collection_applies_remote_requirement_then_ranks_the_same_jobs_after_re
     settings = {
         "enabled_sources": ["Programathor"],
         "blocked_data": ["RG", "CPF"],
+        "filter_blocked_data": True,
         "authorized_destinations": [],
         "requirements": ["Trabalho remoto"],
         "preferences": ["trabalho remoto"],

@@ -62,6 +62,7 @@ def test_public_sources_follow_menu_and_store_listings_once(empty_database, monk
     settings = {
         "enabled_sources": ["Remote OK", "We Work Remotely"],
         "blocked_data": ["RG", "CPF"],
+        "filter_blocked_data": True,
         "authorized_destinations": [],
         "requirements": [],
         "preferences": [],

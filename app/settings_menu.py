@@ -99,6 +99,7 @@ def settings_menu(request: Request) -> HTMLResponse:
     return HTMLResponse(
         menu_template.substitute(
             source_options="\n".join(source_options),
+            filter_blocked_data_checked=" checked" if settings.filter_blocked_data else "",
             blocked_data=escape("\n".join(settings.blocked_data)),
             requirements=escape("\n".join(settings.requirements)),
             preferences=escape("\n".join(settings.preferences)),

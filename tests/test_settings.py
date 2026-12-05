@@ -19,6 +19,7 @@ def test_settings_menu_preserves_edits_after_restart(
     edited_settings = {
         "enabled_sources": ["Programathor"],
         "blocked_data": ["RG", "CPF", "CNH"],
+        "filter_blocked_data": True,
         "authorized_destinations": ["https://www.linkedin.com"],
         "requirements": ["Trabalho remoto"],
         "preferences": ["Equipe de P&D", "Horário flexível"],
@@ -33,6 +34,7 @@ def test_settings_menu_preserves_edits_after_restart(
         assert initial_menu.status_code == 200
         assert initial_menu.text.count('name="enabled_sources"') == 12
         assert " checked>" not in initial_menu.text
+        assert 'name="filter_blocked_data">' in initial_menu.text
         assert 'name="blocked_data">RG\nCPF</textarea>' in initial_menu.text
         assert 'name="authorized_destinations"' not in initial_menu.text
         assert "Respostas a perguntas obrigatórias" not in initial_menu.text
@@ -59,7 +61,8 @@ def test_settings_menu_preserves_edits_after_restart(
     with TestClient(create_app()) as client:
         restarted_menu = client.get("/")
         assert restarted_menu.status_code == 200
-        assert restarted_menu.text.count(" checked>") == 1
+        assert restarted_menu.text.count(" checked>") == 2
+        assert 'name="filter_blocked_data" checked>' in restarted_menu.text
         assert 'value="Programathor" checked' in restarted_menu.text
         assert 'value="LinkedIn Jobs">' in restarted_menu.text
         assert 'name="blocked_data">RG\nCPF\nCNH</textarea>' in restarted_menu.text
@@ -70,7 +73,7 @@ def test_settings_menu_preserves_edits_after_restart(
         )
         panel_settings = {
             key: value for key, value in edited_settings.items()
-            if key not in {"application_answers", "authorized_destinations"}
+            if key not in {"application_answers", "authorized_destinations", "filter_blocked_data"}
         }
         assert client.put("/api/configuracoes", json=panel_settings).status_code == 204
         assert read_settings(empty_database).model_dump(mode="json") == edited_settings

@@ -127,9 +127,15 @@
         <div class="lists">
           <p>Digite um item por linha.</p>
           <p>Use <strong>Trabalho remoto</strong> para exigir ou priorizar vagas remotas.</p>
-          <label>Dados bloqueados
-            <textarea name="blocked_data">$blocked_data</textarea>
-          </label>
+          <div>
+            <label>
+              <input type="checkbox" name="filter_blocked_data"$filter_blocked_data_checked>
+              Filtrar anúncios que pedem dados bloqueados
+            </label>
+            <label>Dados bloqueados
+              <textarea name="blocked_data">$blocked_data</textarea>
+            </label>
+          </div>
           <label>Condições obrigatórias
             <textarea name="requirements">$requirements</textarea>
           </label>
@@ -161,7 +167,10 @@
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const fields = new FormData(form);
-      const settings = { enabled_sources: fields.getAll("enabled_sources") };
+      const settings = {
+        enabled_sources: fields.getAll("enabled_sources"),
+        filter_blocked_data: fields.has("filter_blocked_data"),
+      };
       for (const name of ["blocked_data", "requirements", "preferences"]) {
         settings[name] = fields.get(name).split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
       }

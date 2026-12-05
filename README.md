@@ -40,16 +40,18 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":15}
+{"status":"ok","schema_version":16}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
 
 ### Configurar pelo menu
 
-Abra [Configurações](http://127.0.0.1:8000/) com a aplicação em execução. Em uma instalação nova, as 12 fontes de busca começam desmarcadas, RG e CPF já constam em **Dados bloqueados** e as demais listas começam vazias.
+Abra [Configurações](http://127.0.0.1:8000/) com a aplicação em execução. Em uma instalação nova, as 12 fontes de busca começam desmarcadas e as listas de condições e preferências começam vazias.
 
 Marque as fontes que deseja consultar e informe um item por linha nos campos de texto. Use **Salvar configurações** para gravar as escolhas. O menu recupera os valores após reiniciar a aplicação.
+
+Marque **Filtrar anúncios que pedem dados bloqueados** se quiser encaminhar esses anúncios para **Vagas para analisar**. O filtro começa desligado, inclusive ao atualizar uma instalação anterior. Instalações novas trazem RG e CPF na lista editável. A atualização preserva a lista já salva.
 
 ### Demonstrar a coleta manual
 
@@ -59,7 +61,7 @@ Para demonstrar o fluxo desde a fila vazia, aponte `DATABASE_URL` para um banco 
 .\.venv\Scripts\python.exe -m uvicorn app.simulated_sources:create_simulated_app --factory --host 127.0.0.1 --port 8000
 ```
 
-Habilite **Programathor** no menu e salve. Clique em **Buscar vagas** e abra [Vagas para analisar](http://127.0.0.1:8000/#vagas-para-analisar). A seção exibe o cargo, a empresa e o motivo da pendência. Clique no cargo para abrir a vaga no portal simulado. Reinicie a aplicação com o mesmo banco e busque novamente para verificar que a vaga continua aparecendo uma única vez.
+Habilite **Programathor**, marque **Filtrar anúncios que pedem dados bloqueados** e salve. Clique em **Buscar vagas** e abra [Vagas para analisar](http://127.0.0.1:8000/#vagas-para-analisar). A seção exibe o cargo, a empresa e o motivo da pendência. Clique no cargo para abrir a vaga no portal simulado. Reinicie a aplicação com o mesmo banco e busque novamente para verificar que a vaga continua aparecendo uma única vez.
 
 Para consultar o resultado da coleta pela API, use o comando abaixo.
 
@@ -69,7 +71,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/coletas | ConvertTo-Jso
 
 A resposta lista as fontes consultadas, as vagas recém-registradas e as recomendações da varredura em `recommended_jobs`. A simulação retorna uma vaga fictícia com cargo, empresa, descrição, origem, link e data da coleta. Em uma nova busca no mesmo banco, a fonte é consultada novamente e a vaga já registrada fica fora da lista de novas vagas. A demonstração usa dados em memória e grava o resultado no PostgreSQL local.
 
-O fluxo LangGraph também verifica pedidos explícitos no anúncio, como “informe o RG”, usando **Dados bloqueados** do menu. A vaga fictícia pede RG. Com a configuração inicial, o PostgreSQL grava `awaiting_review` e o motivo `Dados bloqueados solicitados no anúncio: RG` nas colunas `triage_status` e `triage_reason` de `candidatura.jobs`.
+A vaga fictícia pede RG. Com o filtro ligado, o PostgreSQL grava `awaiting_review` e identifica o documento pedido. Desmarque o filtro, salve e busque novamente. Ao reencontrar a mesma vaga, a coleta reavalia a pendência. O anúncio sai de **Vagas para analisar** e aparece em `eligible_jobs` na resposta da API se atender às condições obrigatórias. Com um perfil configurado, a recomendação depende da avaliação de aderência.
 
 Para filtrar por modalidade, coloque `Trabalho remoto` em **Condições obrigatórias**. Se a fonte informar regime híbrido ou presencial, a triagem descarta a vaga e grava o motivo. Se a fonte omitir a modalidade, a vaga vai para **Vagas para analisar**. Ao mover o critério para **Preferências de classificação** e buscar de novo, a API lista em `eligible_jobs` as vagas elegíveis para avaliação do perfil, com as remotas primeiro. Uma vaga descartada pela condição pode voltar a ser elegível na nova busca.
 
@@ -126,7 +128,7 @@ $env:CANDIDATURA_DAILY_COLLECTION_TIME = (Get-Date).AddMinutes(2).ToString('HH:m
 .\.venv\Scripts\python.exe -m uvicorn app.simulated_sources:create_simulated_app --factory --host 127.0.0.1 --port 8000
 ```
 
-No [painel local](http://127.0.0.1:8000/), habilite **Programathor** e salve antes do horário escolhido. Após o disparo, recarregue a página. **Varredura agendada** mostra o horário configurado, o último disparo e seu resultado. Em um banco novo, o resultado da simulação é uma vaga nova e uma pendência por pedido de RG em **Vagas para analisar**.
+No [painel local](http://127.0.0.1:8000/), habilite **Programathor**, marque **Filtrar anúncios que pedem dados bloqueados** e salve antes do horário escolhido. Após o disparo, recarregue a página. **Varredura agendada** mostra o horário configurado, o último disparo e seu resultado. Em um banco novo, o resultado da simulação é uma vaga nova e uma pendência por pedido de RG em **Vagas para analisar**.
 
 O PostgreSQL registra um disparo agendado por data local, inclusive quando a API reinicia durante o minuto configurado. Cada disparo usa as fontes habilitadas naquele momento e percorre o fluxo da busca manual. Se a API estiver parada nesse minuto, a próxima execução agendada será no horário do dia seguinte. Para desativar o agendamento, remova a variável antes de reiniciar a API com `Remove-Item Env:CANDIDATURA_DAILY_COLLECTION_TIME`.
 

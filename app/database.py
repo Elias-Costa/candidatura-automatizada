@@ -256,6 +256,15 @@ def initialize_database(database_url: str) -> None:
             connection.execute(
                 "INSERT INTO candidatura.schema_migrations (version) VALUES (15)"
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 16"
+        ).fetchone() is None:
+            connection.execute(
+                "ALTER TABLE candidatura.settings ADD COLUMN filter_blocked_data boolean NOT NULL DEFAULT false"
+            )
+            connection.execute(
+                "INSERT INTO candidatura.schema_migrations (version) VALUES (16)"
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

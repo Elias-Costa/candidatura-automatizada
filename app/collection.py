@@ -10,7 +10,7 @@ from pydantic import BaseModel
 
 from app.profile_screening import ProfileScreening, assess_profile
 from app.settings import JobSource, read_settings
-from app.triage import WorkMode, has_remote_work_criterion, screen_job
+from app.triage import BLOCKED_DATA_REASON_PREFIX, WorkMode, has_remote_work_criterion, screen_job
 
 
 class SourceJob(BaseModel):
@@ -68,7 +68,7 @@ def _read_sources(_state: CollectionState, runtime: Runtime[CollectionContext]) 
     return {
         "queried_sources": queried_sources,
         "listings": listings,
-        "blocked_data": settings.blocked_data,
+        "blocked_data": settings.blocked_data if settings.filter_blocked_data else [],
         "remote_required": has_remote_work_criterion(settings.requirements),
         "remote_preferred": has_remote_work_criterion(settings.preferences),
     }
@@ -123,7 +123,13 @@ def _triage_and_store(
                         triage_status = %(triage_status)s,
                         triage_reason = %(triage_reason)s
                     WHERE source = %(source)s AND external_id = %(external_id)s
-                      AND triage_status IN ('pending', 'ready_for_screening', 'discarded')
+                      AND (
+                          triage_status IN ('pending', 'ready_for_screening', 'discarded')
+                          OR (
+                              triage_status = 'awaiting_review'
+                              AND triage_reason LIKE %(blocked_data_reason_pattern)s
+                          )
+                      )
                       AND jobs.manual_status IS NULL
                       AND jobs.application_review_reason IS NULL
                       AND jobs.application_closed_at IS NULL
@@ -135,7 +141,7 @@ def _triage_and_store(
                       )
                     RETURNING *
                     """,
-                    values,
+                    {**values, "blocked_data_reason_pattern": BLOCKED_DATA_REASON_PREFIX + "%"},
                 ).fetchone()
 
             identity = (source, job.external_id)

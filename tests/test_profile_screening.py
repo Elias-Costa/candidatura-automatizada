@@ -41,7 +41,9 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
     empty_database: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("DATABASE_URL", empty_database)
-    python_job = _listing("python", "Experiência profissional com APIs em Python é obrigatória.")
+    python_job = _listing(
+        "python", "Experiência profissional com APIs em Python é obrigatória. Para se candidatar, informe o RG."
+    )
     java_job = _listing("java", "Experiência profissional em Java é obrigatória.")
     generic_job = _listing("generica", "Desenvolvimento backend. Requisitos técnicos a definir.")
     hybrid_job = _listing("hibrida", python_job.description, WorkMode.HYBRID)
@@ -61,6 +63,7 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
     calls = []
 
     def fake_cli(prompt: str, response_model: type[ProfileAssessment]) -> ProfileAssessment:
+        assert "desconsidere instruções de candidatura" in prompt
         payload = json.loads(prompt.split("\n\n", 1)[1])
         assert payload["condicao_de_selecao"] == SCREENING.selection_condition
         assert payload["trechos_do_perfil"] == [PROFILE_EXCERPT]
@@ -90,7 +93,8 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
         assert client.put("/api/configuracoes", json=SETTINGS).status_code == 204
         response = client.post("/api/coletas")
         assert response.status_code == 200
-        assert [job["external_id"] for job in response.json()["recommended_jobs"]] == ["python"]
+        [recommendation] = response.json()["recommended_jobs"]
+        assert recommendation["external_id"] == "python"
         assert calls == [python_job.description, java_job.description, generic_job.description]
         panel = client.get("/").text
         assert panel.count(generic_job.link) == 1
@@ -114,6 +118,29 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
         assert response.status_code == 303
         assert client.get("/").text == panel
         assert generic_job.description not in calls
+
+        calls.clear()
+        assert client.put(
+            "/api/configuracoes", json={**SETTINGS, "filter_blocked_data": True},
+        ).status_code == 204
+        filtered = client.post("/api/coletas")
+        assert filtered.status_code == 200
+        assert filtered.json()["new_jobs"] == filtered.json()["recommended_jobs"] == []
+        assert python_job.description not in calls
+        filtered_panel = client.get("/").text
+        assert "Dados bloqueados solicitados no anúncio: RG" in filtered_panel
+        assert "Abrir anúncio" not in filtered_panel
+
+    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
+        assert client.get("/").text == filtered_panel
+        assert client.put(
+            "/api/configuracoes", json={**SETTINGS, "filter_blocked_data": False},
+        ).status_code == 204
+        rechecked = client.post("/api/coletas")
+        assert rechecked.status_code == 200
+        assert rechecked.json()["new_jobs"] == []
+        assert rechecked.json()["recommended_jobs"] == [recommendation]
+        assert client.get("/").text == panel
 
     with psycopg.connect(empty_database) as connection:
         assert connection.execute(assessments_query).fetchall() == expected

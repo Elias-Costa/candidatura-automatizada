@@ -30,6 +30,7 @@ def test_panel_opens_the_pending_job_and_preserves_it_after_restart_and_collecti
     settings = {
         "enabled_sources": ["Programathor"],
         "blocked_data": ["RG", "CPF", "CNH"],
+        "filter_blocked_data": True,
         "authorized_destinations": [],
         "requirements": [],
         "preferences": [],
