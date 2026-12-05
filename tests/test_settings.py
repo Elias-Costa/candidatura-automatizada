@@ -11,18 +11,17 @@ def test_settings_menu_preserves_edits_after_restart(
     monkeypatch.setenv("DATABASE_URL", empty_database)
     initial_settings = {
         "enabled_sources": ["LinkedIn Jobs", "Programathor"],
-        "blocked_data": ["RG", "CPF"],
         "authorized_destinations": [],
         "requirements": [],
         "preferences": [],
     }
     edited_settings = {
         "enabled_sources": ["Programathor"],
-        "blocked_data": ["RG", "CPF", "CNH"],
-        "filter_blocked_data": True,
         "authorized_destinations": ["https://www.linkedin.com"],
         "requirements": ["Trabalho remoto"],
-        "preferences": ["Equipe de P&D", "Horário flexível"],
+        "preferences": ["Horário flexível"],
+        "requirement_options": ["Trabalho remoto"],
+        "preference_options": ["Equipe de P&D", "Horário flexível"],
         "application_answers": [
             {"question": "Qual é sua pretensão salarial?", "answer": "R$ 7.000"},
             {"question": "Você pode trabalhar aos sábados?", "answer": "Somente das 8h às 12h."},
@@ -34,8 +33,8 @@ def test_settings_menu_preserves_edits_after_restart(
         assert initial_menu.status_code == 200
         assert initial_menu.text.count('name="enabled_sources"') == 12
         assert " checked>" not in initial_menu.text
-        assert 'name="filter_blocked_data">' in initial_menu.text
-        assert 'name="blocked_data">RG\nCPF</textarea>' in initial_menu.text
+        assert initial_menu.text.count('value="Trabalho remoto"') == 2
+        assert "Filtro de dados no anúncio" not in initial_menu.text
         assert 'name="authorized_destinations"' not in initial_menu.text
         assert "Respostas a perguntas obrigatórias" not in initial_menu.text
 
@@ -61,19 +60,16 @@ def test_settings_menu_preserves_edits_after_restart(
     with TestClient(create_app()) as client:
         restarted_menu = client.get("/")
         assert restarted_menu.status_code == 200
-        assert restarted_menu.text.count(" checked>") == 2
-        assert 'name="filter_blocked_data" checked>' in restarted_menu.text
+        assert restarted_menu.text.count(" checked>") == 3
         assert 'value="Programathor" checked' in restarted_menu.text
         assert 'value="LinkedIn Jobs">' in restarted_menu.text
-        assert 'name="blocked_data">RG\nCPF\nCNH</textarea>' in restarted_menu.text
-        assert 'name="requirements">Trabalho remoto</textarea>' in restarted_menu.text
-        assert (
-            'name="preferences">Equipe de P&amp;D\nHorário flexível</textarea>'
-            in restarted_menu.text
-        )
+        assert 'value="Trabalho remoto" checked' in restarted_menu.text
+        assert restarted_menu.text.count('value="Trabalho remoto"') == 1
+        assert 'value="Equipe de P&amp;D">' in restarted_menu.text
+        assert 'value="Horário flexível" checked' in restarted_menu.text
         panel_settings = {
             key: value for key, value in edited_settings.items()
-            if key not in {"application_answers", "authorized_destinations", "filter_blocked_data"}
+            if key not in {"application_answers", "authorized_destinations"}
         }
         assert client.put("/api/configuracoes", json=panel_settings).status_code == 204
         assert read_settings(empty_database).model_dump(mode="json") == edited_settings

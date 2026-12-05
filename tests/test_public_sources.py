@@ -43,7 +43,7 @@ WWR_FEED = f"""<rss version="2.0"><channel>
 </channel></rss>""".encode()
 
 
-def test_public_sources_follow_menu_and_store_listings_once(empty_database, monkeypatch):
+def test_public_sources_follow_menu_and_store_listings_once(empty_database, monkeypatch, screening):
     monkeypatch.setenv("DATABASE_URL", empty_database)
     responses = {
         public_sources.REMOTE_OK_FEED: (
@@ -63,15 +63,16 @@ def test_public_sources_follow_menu_and_store_listings_once(empty_database, monk
     monkeypatch.setattr(public_sources, "urlopen", get_feed)
     settings = {
         "enabled_sources": ["Remote OK", "We Work Remotely"],
-        "blocked_data": ["RG", "CPF"],
-        "filter_blocked_data": True,
         "authorized_destinations": [],
         "requirements": [],
         "preferences": [],
     }
     remote_ok_get = ("GET", public_sources.REMOTE_OK_FEED)
     wwr_get = ("GET", public_sources.WE_WORK_REMOTELY_FEED)
-    with TestClient(app) as client:
+    def public_app():
+        return create_app(source_readers=app.state.source_readers, profile_screening=screening)
+
+    with TestClient(public_app()) as client:
         assert client.post("/api/coletas").json()["queried_sources"] == []
         assert requests == []
         assert client.put("/api/configuracoes", json=settings).status_code == 204
@@ -83,7 +84,7 @@ def test_public_sources_follow_menu_and_store_listings_once(empty_database, monk
     result = response.json()
     assert result["queried_sources"] == settings["enabled_sources"]
     remote_ok, wwr = result["new_jobs"]
-    assert result["eligible_jobs"] == [remote_ok]
+    assert result["eligible_jobs"] == [remote_ok, wwr]
     assert remote_ok["application_link"] == REMOTE_OK_JOB["apply_url"]
     assert wwr["application_link"] is None
     assert requests == [remote_ok_get, wwr_get]
@@ -97,16 +98,15 @@ def test_public_sources_follow_menu_and_store_listings_once(empty_database, monk
         assert tuple(job[key] for key in ("source", "external_id", "title", "company", "description", "link")) == expected
         assert started_at <= datetime.fromisoformat(job["collected_at"]) <= finished_at
 
-    with TestClient(app) as client:
+    with TestClient(public_app()) as client:
         response = client.post("/api/coletas")
         assert response.status_code == 200
         assert response.json() == {
-            "queried_sources": settings["enabled_sources"], "new_jobs": [], "eligible_jobs": [remote_ok],
+            "queried_sources": settings["enabled_sources"], "new_jobs": [], "eligible_jobs": [remote_ok, wwr],
             "recommended_jobs": [],
         }
         panel = client.get("/").text
-        assert f'href="{WWR_LINK}"' in panel
-        assert "Dados bloqueados solicitados no anúncio: RG" in panel
+        assert "Dados bloqueados solicitados no anúncio" not in panel
         assert requests == [remote_ok_get, wwr_get, remote_ok_get, wwr_get]
 
         for source, expected_request in (("We Work Remotely", wwr_get), ("Remote OK", remote_ok_get)):
@@ -142,7 +142,7 @@ def test_we_work_remotely_expiry_removes_recommendation_and_preserves_history(em
     readers = {source: public_sources.read_we_work_remotely}
     with TestClient(create_app(source_readers=readers, profile_screening=profile)) as client:
         assert client.put("/api/configuracoes", json={
-            "enabled_sources": [source], "blocked_data": ["RG", "CPF"], "requirements": [], "preferences": [],
+            "enabled_sources": [source], "requirements": [], "preferences": [],
         }).status_code == 204
         [job] = client.post("/api/coletas").json()["recommended_jobs"]
         assert job["external_id"] == WWR_LINK and WWR_LINK in client.get("/").text
@@ -160,7 +160,7 @@ def test_we_work_remotely_expiry_removes_recommendation_and_preserves_history(em
 
 
 @pytest.mark.parametrize("failure", ["http", "invalid_link"])
-def test_bad_public_feed_reports_failure_without_writing_jobs(empty_database, monkeypatch, failure):
+def test_bad_public_feed_reports_failure_without_writing_jobs(empty_database, monkeypatch, failure, screening):
     monkeypatch.setenv("DATABASE_URL", empty_database)
     invalid_job = {**REMOTE_OK_JOB, "url": "https://formulario.example/anuncio"}
 
@@ -170,9 +170,9 @@ def test_bad_public_feed_reports_failure_without_writing_jobs(empty_database, mo
         return BytesIO(json.dumps([{"legal": "Atribua a fonte."}, REMOTE_OK_JOB, invalid_job]).encode())
 
     monkeypatch.setattr(public_sources, "urlopen", get_feed)
-    with TestClient(app) as client:
+    with TestClient(create_app(source_readers=app.state.source_readers, profile_screening=screening)) as client:
         assert client.put("/api/configuracoes", json={
-            "enabled_sources": ["Remote OK"], "blocked_data": ["RG", "CPF"],
+            "enabled_sources": ["Remote OK"],
             "authorized_destinations": [], "requirements": [], "preferences": [],
         }).status_code == 204
         response = client.post("/api/coletas")

@@ -6,6 +6,7 @@
   <title>Painel de vagas · Candidatura automatizada</title>
   <link rel="stylesheet" href="/static/painel.css">
   <script src="/static/acoes.js" defer></script>
+  <script src="/static/painel.js" defer></script>
 </head>
 <body>
   <a class="button skip-link" href="#conteudo">Ir para o conteúdo</a>
@@ -15,6 +16,7 @@
       <nav class="nav" aria-label="Principal">
         <a href="/" aria-current="page">Painel</a>
         <a href="/historico">Histórico de vagas</a>
+        <a href="#perfil">Perfil</a>
         <a href="#configuracoes">Configurações</a>
       </nav>
     </div>
@@ -25,32 +27,54 @@
         <h1>Painel de vagas</h1>
         <a class="action-link" href="#vagas-para-analisar">Ir para vagas para analisar</a>
       </div>
-      <form action="/coletas" method="post" data-pending="Buscando vagas nas fontes habilitadas…" data-status="collection-status">
-        <button type="submit" class="primary">Buscar vagas</button>
-      </form>
+      <div class="collection-actions">
+        <form action="/coletas" method="post" data-pending="Buscando vagas nas fontes habilitadas…" data-status="collection-status">
+          <button type="submit" class="primary"$search_disabled>Buscar vagas</button>
+        </form>
+        <div id="search-help">$profile_action</div>
+      </div>
     </div>
     <p id="collection-status" class="live-status" role="status"></p>
     $collection_notice
-    <div class="layout">
-      <div class="stack">
-        <section id="vagas-recomendadas" aria-labelledby="recommendations-title">
-          <div class="section-heading">
-            <h2 id="recommendations-title">Vagas recomendadas</h2>
-          </div>
-          $recommendations
-        </section>
-        <section id="vagas-para-analisar" class="review-jobs" aria-labelledby="review-title">
-          <div class="section-heading">
-            <h2 id="review-title">Vagas para analisar</h2>
-          </div>
-          $review_queue
-        </section>
-      </div>
-      <section class="panel" aria-labelledby="daily-collection-title">
-        <h2 id="daily-collection-title">Varredura agendada</h2>
-        $daily_collection
+    <div class="stack">
+      <section id="vagas-recomendadas" aria-labelledby="recommendations-title">
+        <div class="section-heading">
+          <h2 id="recommendations-title">Vagas recomendadas</h2>
+        </div>
+        $recommendations
+      </section>
+      <section id="vagas-para-analisar" class="review-jobs" aria-labelledby="review-title">
+        <div class="section-heading">
+          <h2 id="review-title">Vagas para analisar</h2>
+        </div>
+        $review_queue
       </section>
     </div>
+    <section id="perfil" class="settings-section" aria-labelledby="profile-title">
+      <div class="section-heading"><h2 id="profile-title">Perfil</h2></div>
+      $profile_notice
+      <form id="profile-form" class="panel text-fields" method="post" data-revision="$profile_revision">
+        <div>
+          <label for="resumes">Currículos</label>
+          <p id="resumes-help" class="hint">Anexe um ou mais PDFs com texto selecionável. Limite de 10 MB por arquivo.</p>
+          <input id="resumes" name="resumes" type="file" accept=".pdf,application/pdf" multiple aria-describedby="resumes-help profile-status">
+          $resumes
+        </div>
+        <div>
+          <label for="portfolio-url">Link do portfólio (opcional)</label>
+          <input id="portfolio-url" name="portfolio_url" type="url" value="$portfolio_url" aria-describedby="profile-status">
+          $portfolio_link
+        </div>
+        <div>
+          <label for="selection-condition">Regra para recomendar vagas</label>
+          <textarea id="selection-condition" name="selection_condition" required aria-describedby="profile-status">$selection_condition</textarea>
+        </div>
+        <div class="actions">
+          <button type="submit" class="primary">Salvar perfil</button>
+          <p id="profile-status" class="live-status" role="status"></p>
+        </div>
+      </form>
+    </section>
     <section id="configuracoes" class="settings-section" aria-labelledby="settings-title">
       <div class="section-heading">
         <h2 id="settings-title">Configurações</h2>
@@ -64,36 +88,27 @@
               $source_options
             </div>
           </fieldset>
-          <div class="stack">
-            <fieldset class="panel" aria-describedby="criteria-help">
-              <legend>Critérios de triagem</legend>
-              <p id="criteria-help" class="hint">Digite um item por linha. Use <strong>Trabalho remoto</strong> para exigir ou priorizar vagas remotas.</p>
-              <div class="text-fields">
-                <div>
-                  <label for="requirements">Condições obrigatórias</label>
-                  <textarea id="requirements" aria-describedby="criteria-help" name="requirements">$requirements</textarea>
-                </div>
-                <div>
-                  <label for="preferences">Preferências de classificação</label>
-                  <textarea id="preferences" aria-describedby="criteria-help" name="preferences">$preferences</textarea>
-                </div>
+          <fieldset class="panel">
+            <legend>Critérios de triagem</legend>
+            <fieldset class="criteria-group" data-criteria="requirements" data-options="requirement_options">
+              <legend>Condições obrigatórias</legend>
+              <ul class="criteria-list" role="list">$requirements</ul>
+              <label for="new-requirement">Nova condição obrigatória</label>
+              <div class="criterion-editor">
+                <input id="new-requirement" type="text" maxlength="200">
+                <button type="button" data-add-criterion>Adicionar</button>
               </div>
             </fieldset>
-            <fieldset class="panel">
-              <legend>Filtro de dados no anúncio</legend>
-              <label class="check-option">
-                <input type="checkbox" name="filter_blocked_data"$filter_blocked_data_checked>
-                Filtrar anúncios que pedem dados bloqueados
-              </label>
-              <div class="text-fields">
-                <div>
-                  <label for="blocked-data">Dados bloqueados</label>
-                  <p id="blocked-data-help" class="hint">Digite um dado por linha.</p>
-                  <textarea id="blocked-data" aria-describedby="blocked-data-help" name="blocked_data">$blocked_data</textarea>
-                </div>
+            <fieldset class="criteria-group" data-criteria="preferences" data-options="preference_options">
+              <legend>Preferências de classificação</legend>
+              <ul class="criteria-list" role="list">$preferences</ul>
+              <label for="new-preference">Nova preferência</label>
+              <div class="criterion-editor">
+                <input id="new-preference" type="text" maxlength="200">
+                <button type="button" data-add-criterion>Adicionar</button>
               </div>
             </fieldset>
-          </div>
+          </fieldset>
         </div>
         <div class="actions settings-actions">
           <button type="submit" class="primary">Salvar configurações</button>
@@ -102,51 +117,11 @@
       </form>
     </section>
   </main>
-  <script>
-    const form = document.querySelector("#settings-form");
-    const button = form.querySelector('button[type="submit"]');
-    const saveStatus = document.querySelector("#save-status");
-    let editedDuringSave = false;
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (button.getAttribute("aria-disabled") === "true") return;
-
-      const fields = new FormData(form);
-      const settings = {
-        enabled_sources: fields.getAll("enabled_sources"),
-        filter_blocked_data: fields.has("filter_blocked_data"),
-      };
-      for (const name of ["blocked_data", "requirements", "preferences"]) {
-        settings[name] = fields.get(name).split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
-      }
-
-      editedDuringSave = false;
-      button.setAttribute("aria-disabled", "true");
-      saveStatus.textContent = "Salvando configurações…";
-      try {
-        const response = await fetch("/api/configuracoes", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(settings),
-        });
-        if (!response.ok) throw new Error();
-        saveStatus.textContent = editedDuringSave
-          ? "Configurações salvas. Há alterações ainda não salvas."
-          : "Configurações salvas. A próxima busca usará essas opções.";
-      } catch {
-        saveStatus.textContent = "Falha ao salvar as configurações. Tente novamente.";
-      } finally {
-        button.removeAttribute("aria-disabled");
-      }
-    });
-
-    form.addEventListener("input", () => {
-      if (button.getAttribute("aria-disabled") === "true") {
-        editedDuringSave = true;
-      } else {
-        saveStatus.textContent = "";
-      }
-    });
-  </script>
+  <template id="criterion-template">
+    <li class="criterion">
+      <label class="check-option"><input type="checkbox"> <span></span></label>
+      <button type="button" data-remove-criterion>Remover</button>
+    </li>
+  </template>
 </body>
 </html>

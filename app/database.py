@@ -281,6 +281,31 @@ def initialize_database(database_url: str) -> None:
                 INSERT INTO candidatura.schema_migrations (version) VALUES (17);
                 """
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 18"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                CREATE TABLE candidatura.candidate_profile (
+                    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                    revision bigint NOT NULL DEFAULT 0,
+                    selection_condition text NOT NULL,
+                    portfolio_url text,
+                    resumes jsonb NOT NULL DEFAULT '[]'::jsonb
+                );
+                INSERT INTO candidatura.candidate_profile (selection_condition) VALUES (
+                    'Recomendar quando os currículos demonstrarem experiência com os requisitos técnicos obrigatórios da vaga.'
+                );
+                ALTER TABLE candidatura.settings
+                    ADD COLUMN requirement_options text[] NOT NULL DEFAULT ARRAY['Trabalho remoto'],
+                    ADD COLUMN preference_options text[] NOT NULL DEFAULT ARRAY['Trabalho remoto'];
+                UPDATE candidatura.settings
+                SET requirement_options = requirement_options || requirements,
+                    preference_options = preference_options || preferences;
+                ALTER TABLE candidatura.profile_assessments ADD COLUMN profile_revision bigint;
+                INSERT INTO candidatura.schema_migrations (version) VALUES (18);
+                """
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

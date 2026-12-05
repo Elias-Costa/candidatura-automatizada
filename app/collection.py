@@ -48,13 +48,12 @@ class CollectionResult(BaseModel):
 class CollectionContext(TypedDict):
     database_url: str
     source_readers: Mapping[JobSource, SourceReader]
-    profile_screening: ProfileScreening | None
+    profile_screening: ProfileScreening
 
 
 class CollectionState(TypedDict, total=False):
     listings: list[tuple[JobSource, SourceJob]]
     expired_listings: list[tuple[JobSource, ExpiredListing]]
-    blocked_data: list[str]
     requirements: dict[str, str]
     preferences: dict[str, str]
     queried_sources: list[JobSource]
@@ -82,7 +81,6 @@ def _read_sources(_state: CollectionState, runtime: Runtime[CollectionContext]) 
         "queried_sources": queried_sources,
         "listings": listings,
         "expired_listings": expired_listings,
-        "blocked_data": settings.blocked_data if settings.filter_blocked_data else [],
         "requirements": criteria_keys(settings.requirements),
         "preferences": criteria_keys(settings.preferences),
     }
@@ -92,9 +90,7 @@ def _screen_listing(job: SourceJob, state: CollectionState) -> tuple[str, str | 
     requirements = state["requirements"]
     preferences = state["preferences"]
     status, reason = screen_job(
-        job.description,
         job.work_mode,
-        state["blocked_data"],
         remote_required=REMOTE_CRITERION in requirements,
         remote_preferred=REMOTE_CRITERION in preferences,
     )
@@ -128,6 +124,7 @@ def _triage_and_store(
     new_jobs = []
     eligible_by_id = {}
     preference_keys = state["preferences"].keys()
+    screening = runtime.context["profile_screening"]
     with psycopg.connect(
         runtime.context["database_url"], connect_timeout=5, row_factory=dict_row
     ) as connection:
@@ -154,6 +151,7 @@ def _triage_and_store(
                 "triage_status": triage_status,
                 "triage_reason": reason,
                 "matched_preferences": matched,
+                "profile_revision": screening.revision,
             })
 
         for source, listing in state["expired_listings"]:
@@ -203,6 +201,7 @@ def _triage_and_store(
                         SELECT 1 FROM candidatura.profile_assessments AS assessment
                         WHERE assessment.source = jobs.source AND assessment.external_id = jobs.external_id
                           AND assessment.listing_revision = jobs.listing_revision
+                          AND assessment.profile_revision IS NOT DISTINCT FROM %(profile_revision)s
                           AND assessment.decision = 'awaiting_review'
                     ) AS profile_review_pending
                     """,
@@ -223,20 +222,22 @@ def _triage_and_store(
 
 def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]) -> CollectionState:
     screening = runtime.context["profile_screening"]
-    if screening is None:
-        return {"recommended_jobs": []}
-
     recommended_jobs = []
     for job in state["eligible_jobs"]:
         assessment = assess_profile(job, screening)
         with psycopg.connect(runtime.context["database_url"], connect_timeout=5) as connection:
+            if screening.revision is not None and connection.execute(
+                "SELECT 1 FROM candidatura.candidate_profile WHERE singleton AND revision = %s FOR SHARE",
+                (screening.revision,),
+            ).fetchone() is None:
+                continue
             # Confere a elegibilidade atual, pois outra coleta pode ocorrer durante a chamada ao CLI.
             result = connection.execute(
                 """
                 INSERT INTO candidatura.profile_assessments AS stored (
-                    source, external_id, decision, reason, evidence, listing_revision
+                    source, external_id, decision, reason, evidence, listing_revision, profile_revision
                 )
-                SELECT source, external_id, %(decision)s, %(reason)s, %(evidence)s, listing_revision
+                SELECT source, external_id, %(decision)s, %(reason)s, %(evidence)s, listing_revision, %(profile_revision)s
                 FROM candidatura.jobs
                 WHERE source = %(source)s AND external_id = %(external_id)s
                   AND listing_revision = %(listing_revision)s
@@ -249,11 +250,14 @@ def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]
                 FOR UPDATE
                 ON CONFLICT (source, external_id) DO UPDATE
                 SET decision = EXCLUDED.decision, reason = EXCLUDED.reason, evidence = EXCLUDED.evidence,
-                    listing_revision = EXCLUDED.listing_revision
-                WHERE stored.decision <> 'awaiting_review' OR stored.listing_revision <> EXCLUDED.listing_revision
+                    listing_revision = EXCLUDED.listing_revision, profile_revision = EXCLUDED.profile_revision
+                WHERE stored.decision <> 'awaiting_review'
+                    OR stored.listing_revision <> EXCLUDED.listing_revision
+                    OR stored.profile_revision IS DISTINCT FROM EXCLUDED.profile_revision
                 """,
                 {
                     "source": job.source.value, "external_id": job.external_id,
+                    "profile_revision": screening.revision,
                     "listing_revision": job.listing_revision, **assessment.model_dump(),
                 },
             )
@@ -277,7 +281,7 @@ def collect_jobs(
     database_url: str,
     source_readers: Mapping[JobSource, SourceReader],
     *,
-    profile_screening: ProfileScreening | None = None,
+    profile_screening: ProfileScreening,
 ) -> CollectionResult:
     state = collection_graph.invoke(
         {},

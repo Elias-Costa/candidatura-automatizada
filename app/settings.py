@@ -37,11 +37,11 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled_sources: list[JobSource]
-    blocked_data: list[str]
-    filter_blocked_data: bool = False
     authorized_destinations: list[str] = Field(default_factory=list)
     requirements: list[str]
     preferences: list[str]
+    requirement_options: list[str] | None = None
+    preference_options: list[str] | None = None
     application_answers: list[ApplicationAnswer] = Field(default_factory=list)
 
     @field_validator("application_answers")
@@ -57,8 +57,8 @@ def read_settings(database_url: str) -> Settings:
     with psycopg.connect(database_url, connect_timeout=5, row_factory=dict_row) as connection:
         row = connection.execute(
             """
-            SELECT enabled_sources, blocked_data, filter_blocked_data, authorized_destinations,
-                   requirements, preferences, application_answers
+            SELECT enabled_sources, authorized_destinations, requirements, preferences,
+                   requirement_options, preference_options, application_answers
             FROM candidatura.settings
             WHERE singleton
             """
@@ -71,8 +71,9 @@ def read_settings(database_url: str) -> Settings:
 
 def write_settings(database_url: str, settings: Settings) -> None:
     values = settings.model_dump(mode="json", exclude_unset=True)
-    values.setdefault("filter_blocked_data", None)
     values.setdefault("authorized_destinations", None)
+    values.setdefault("requirement_options", None)
+    values.setdefault("preference_options", None)
     answers = values.get("application_answers")
     values["application_answers"] = Jsonb(answers) if answers is not None else None
     with psycopg.connect(database_url, connect_timeout=5) as connection:
@@ -80,11 +81,11 @@ def write_settings(database_url: str, settings: Settings) -> None:
             """
             UPDATE candidatura.settings
             SET enabled_sources = %(enabled_sources)s,
-                blocked_data = %(blocked_data)s,
-                filter_blocked_data = COALESCE(%(filter_blocked_data)s, filter_blocked_data),
                 authorized_destinations = COALESCE(%(authorized_destinations)s, authorized_destinations),
                 requirements = %(requirements)s,
                 preferences = %(preferences)s,
+                requirement_options = COALESCE(%(requirement_options)s, requirement_options),
+                preference_options = COALESCE(%(preference_options)s, preference_options),
                 application_answers = COALESCE(%(application_answers)s, application_answers)
             WHERE singleton
             """,

@@ -1,6 +1,8 @@
 import os
+from base64 import b64encode
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from threading import Thread
 from uuid import uuid4
 
@@ -8,11 +10,48 @@ import psycopg
 import pytest
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
+from reportlab.pdfgen import canvas
+
+from app import profile_screening
+from app.profile_screening import ProfileScreening
 
 
-@pytest.fixture(autouse=True)
-def clear_local_profile_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("CANDIDATURA_PROFILE_FILE", raising=False)
+@pytest.fixture
+def pdf_resume():
+    def make_pdf(name: str, *lines: str) -> dict[str, str]:
+        buffer = BytesIO()
+        pdf = canvas.Canvas(buffer)
+        for index, line in enumerate(lines):
+            pdf.drawString(36, 800 - 18 * index, line)
+        pdf.showPage()
+        pdf.save()
+        return {"name": name, "data": b64encode(buffer.getvalue()).decode("ascii")}
+
+    return make_pdf
+
+
+@pytest.fixture
+def screening(monkeypatch: pytest.MonkeyPatch) -> ProfileScreening:
+    evidence = "Implementei integrações na Empresa Fictícia."
+    monkeypatch.setattr(
+        profile_screening, "run_codex", lambda _prompt, model: model(
+            decision="discarded", reason="Perfil fictício para testar a coleta.", evidence=[evidence],
+        ),
+    )
+    return ProfileScreening(selection_condition="Experiência com a função da vaga.", evidence=(evidence,))
+
+
+@pytest.fixture
+def downgrade_profile_schema():
+    def downgrade(connection: psycopg.Connection) -> None:
+        connection.execute("DROP TABLE candidatura.candidate_profile")
+        connection.execute("ALTER TABLE candidatura.profile_assessments DROP COLUMN profile_revision")
+        connection.execute(
+            "ALTER TABLE candidatura.settings DROP COLUMN requirement_options, DROP COLUMN preference_options"
+        )
+        connection.execute("DELETE FROM candidatura.schema_migrations WHERE version = 18")
+
+    return downgrade
 
 
 @pytest.fixture

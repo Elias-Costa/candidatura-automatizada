@@ -10,11 +10,13 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.settings import JobSource
 from app.simulated_sources import read_simulated_programathor
+from app.triage import REMOTE_MODE_MISSING_REASON, WorkMode
 
 
 def test_panel_opens_the_pending_job_and_preserves_it_after_restart_and_collection(
     empty_database: str,
     monkeypatch: pytest.MonkeyPatch,
+    screening,
     simulated_portal: tuple[str, list[tuple[str, str]]],
 ) -> None:
     monkeypatch.setenv("DATABASE_URL", empty_database)
@@ -22,21 +24,19 @@ def test_panel_opens_the_pending_job_and_preserves_it_after_restart_and_collecti
     [listing] = read_simulated_programathor()
     listing = listing.model_copy(update={"link": link, "company": "Pesquisa & Tecnologia"})
     eligible_listing = listing.model_copy(
-        update={"external_id": "elegivel", "title": "Vaga elegível", "description": "Desenvolvimento web."}
+        update={"external_id": "elegivel", "title": "Vaga elegível", "description": "Desenvolvimento web.", "work_mode": WorkMode.REMOTE}
     )
     enabled_reader = Mock(return_value=[listing, eligible_listing])
     disabled_reader = Mock(return_value=[])
     readers = {JobSource.PROGRAMATHOR: enabled_reader, JobSource.LINKEDIN_JOBS: disabled_reader}
     settings = {
         "enabled_sources": ["Programathor"],
-        "blocked_data": ["RG", "CPF", "CNH"],
-        "filter_blocked_data": True,
         "authorized_destinations": [],
-        "requirements": [],
+        "requirements": ["Trabalho remoto"],
         "preferences": [],
     }
 
-    with TestClient(create_app(source_readers=readers)) as client:
+    with TestClient(create_app(source_readers=readers, profile_screening=screening)) as client:
         panel = client.get("/")
         assert panel.status_code == 200
         assert "Nenhuma vaga aguardando análise." in panel.text
@@ -54,12 +54,12 @@ def test_panel_opens_the_pending_job_and_preserves_it_after_restart_and_collecti
         assert collected_panel.text.index('id="vagas-para-analisar"') < collected_panel.text.index('id="configuracoes"')
         assert "Vaga elegível" not in collected_panel.text
         assert "Pesquisa &amp; Tecnologia" in collected_panel.text
-        assert "Dados bloqueados solicitados no anúncio: RG" in collected_panel.text
+        assert REMOTE_MODE_MISSING_REASON in collected_panel.text
         [detail_href] = re.findall(r'<h3 class="job-title"><a href="([^"]+)">', collected_panel.text)
         detail = client.get(unescape(detail_href))
         assert detail.status_code == 200
         assert "Programathor" in detail.text
-        assert "Dados bloqueados solicitados no anúncio: RG" in detail.text
+        assert REMOTE_MODE_MISSING_REASON in detail.text
         [job_href] = re.findall(r'<a href="([^"]+)">Abrir anúncio</a>', collected_panel.text)
         assert job_href == escape(link)
         assert listing.title in collected_panel.text
@@ -74,7 +74,7 @@ def test_panel_opens_the_pending_job_and_preserves_it_after_restart_and_collecti
         original_history = connection.execute(history_query).fetchall()
     assert len(original_history) == 2
 
-    with TestClient(create_app(source_readers=readers)) as client:
+    with TestClient(create_app(source_readers=readers, profile_screening=screening)) as client:
         restarted_panel = client.get("/")
         assert restarted_panel.text == panel_after_collection
         repeated_panel = client.post(collection_action, follow_redirects=True)

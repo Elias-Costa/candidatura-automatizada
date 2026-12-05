@@ -19,7 +19,6 @@ SCREENING = ProfileScreening(
 )
 SETTINGS = {
     "enabled_sources": ["Programathor"],
-    "blocked_data": ["RG", "CPF"],
     "authorized_destinations": [],
     "requirements": ["Trabalho remoto"],
     "preferences": [],
@@ -205,28 +204,8 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
         assert client.get("/").text == panel
         assert generic_job.description not in calls
 
-        calls.clear()
-        assert client.put(
-            "/api/configuracoes", json={**SETTINGS, "filter_blocked_data": True},
-        ).status_code == 204
-        filtered = client.post("/api/coletas")
-        assert filtered.status_code == 200
-        assert filtered.json()["new_jobs"] == filtered.json()["recommended_jobs"] == []
-        assert python_job.description not in calls
-        filtered_panel = client.get("/").text
-        assert "Dados bloqueados solicitados no anúncio: RG" in filtered_panel
-        assert f'href="{python_job.link}">Abrir anúncio</a>' in filtered_panel
-
-    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
-        assert client.get("/").text == filtered_panel
-        assert client.put(
-            "/api/configuracoes", json={**SETTINGS, "filter_blocked_data": False},
-        ).status_code == 204
-        rechecked = client.post("/api/coletas")
-        assert rechecked.status_code == 200
-        assert rechecked.json()["new_jobs"] == []
-        assert rechecked.json()["recommended_jobs"] == [recommendation]
-        assert client.get("/").text == panel
+        assert python_job.description in calls
+        assert "Dados bloqueados solicitados no anúncio" not in panel
 
     with psycopg.connect(empty_database) as connection:
         assert connection.execute(assessments_query).fetchall() == expected

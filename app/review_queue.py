@@ -46,7 +46,8 @@ def read_review_jobs(database_url: str) -> list[ReviewJob]:
             FROM candidatura.jobs AS jobs
             LEFT JOIN candidatura.profile_assessments AS assessment USING (source, external_id, listing_revision)
             WHERE jobs.manual_status IS NULL AND (
-                jobs.triage_status = 'awaiting_review'
+                (jobs.triage_status = 'awaiting_review'
+                    AND jobs.triage_reason NOT LIKE 'Dados bloqueados solicitados no anúncio: %')
                 OR (jobs.triage_status = 'ready_for_screening' AND assessment.decision = 'awaiting_review')
                 OR jobs.application_review_reason IS NOT NULL
             )

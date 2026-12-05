@@ -4,7 +4,7 @@ Projeto pessoal que busca vagas em portais e recomenda as que atendem à condiç
 
 ## Estado do projeto
 
-O backend FastAPI inicia localmente e prepara o esquema do PostgreSQL. A busca manual ou agendada consulta **Remote OK** e **We Work Remotely** quando essas fontes estão habilitadas. Com o perfil configurado, **Vagas recomendadas** mostra as vagas aderentes, suas justificativas e os links de origem.
+O backend FastAPI inicia localmente e prepara o esquema do PostgreSQL. A busca manual consulta **Remote OK** e **We Work Remotely** quando essas fontes estão habilitadas. Depois de salvar o perfil no painel, **Vagas recomendadas** mostra as vagas aderentes, suas justificativas e os links de origem.
 
 ## Executar localmente no Windows
 
@@ -40,64 +40,22 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":17}
+{"status":"ok","schema_version":18}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
 
-### Configurar pelo menu
+### Configurar o perfil e buscar vagas
 
-Abra [Configurações](http://127.0.0.1:8000/) com a aplicação em execução. Em uma instalação nova, as 12 fontes de busca começam desmarcadas e as listas de condições e preferências começam vazias.
+No [painel local](http://127.0.0.1:8000/#perfil), anexe um ou mais currículos em PDF com texto selecionável, de até 10 MB por arquivo. O perfil guarda no PostgreSQL o nome e o texto extraído de cada PDF. O link para portfólio é opcional e fica disponível para consulta pelo painel. A avaliação por aderência e a personalização usam os trechos extraídos dos currículos.
 
-Marque as fontes desejadas e informe um item por linha nos campos de texto. A busca consulta as fontes selecionadas que têm integração de coleta. A triagem verifica as condições obrigatórias com os dados da vaga e dá prioridade às vagas que atendem a mais preferências. Use **Salvar configurações** para gravar as escolhas. O menu recupera os valores após reiniciar a aplicação.
+A regra padrão é **Recomendar quando os currículos demonstrarem experiência com os requisitos técnicos obrigatórios da vaga**. Edite **Regra para recomendar vagas** se quiser aplicar outra condição e clique em **Salvar perfil**. Para substituir um currículo, marque-o para remoção, escolha o novo arquivo e salve.
 
-Marque **Filtrar anúncios que pedem dados bloqueados** se quiser encaminhar esses anúncios para **Vagas para analisar**. O filtro começa desligado, inclusive ao atualizar uma instalação anterior. Instalações novas trazem RG e CPF na lista editável. A atualização preserva a lista já salva.
+Em **Configurações**, habilite **Remote OK** ou **We Work Remotely**. Marque os critérios que deseja aplicar. **Trabalho remoto** aparece nas duas listas. Você pode acrescentar e remover itens em **Condições obrigatórias** e **Preferências de classificação**. Clique em **Salvar configurações** para gravar as opções.
 
-### Demonstrar a coleta manual
+Com o perfil salvo, clique em **Buscar vagas**. A triagem verifica as condições obrigatórias e prioriza as vagas que atendem a mais preferências. A avaliação usa a regra e os currículos salvos no momento da busca. Nas chamadas diretas à API, uma busca sem perfil salvo retorna HTTP 409.
 
-Para demonstrar o fluxo desde a fila vazia, aponte `DATABASE_URL` para um banco local novo e inicie a aplicação com a fonte Programathor simulada.
-
-```powershell
-.\.venv\Scripts\python.exe -m uvicorn app.simulated_sources:create_simulated_app --factory --host 127.0.0.1 --port 8000
-```
-
-Habilite **Programathor**, marque **Filtrar anúncios que pedem dados bloqueados** e salve. Clique em **Buscar vagas** e abra [Vagas para analisar](http://127.0.0.1:8000/#vagas-para-analisar). A seção exibe o cargo, a empresa e o motivo da pendência. Clique no cargo para abrir a vaga no portal simulado. Reinicie a aplicação com o mesmo banco e busque novamente para verificar que a vaga continua aparecendo uma única vez.
-
-Para consultar o resultado da coleta pela API, use o comando abaixo.
-
-```powershell
-Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/coletas | ConvertTo-Json -Depth 4
-```
-
-A resposta lista as fontes consultadas, as vagas recém-registradas, as elegíveis para avaliação e as recomendadas. A fonte simulada retorna uma vaga fictícia com cargo, empresa, descrição, origem, link e data da coleta. Em uma nova busca no mesmo banco, a fonte é consultada novamente e a vaga já registrada fica fora da lista de novas vagas. Essa demonstração cobre coleta e triagem inicial, grava o resultado no PostgreSQL local e deixa `recommended_jobs` vazio.
-
-A vaga fictícia pede RG. Com o filtro ligado, o PostgreSQL grava `awaiting_review` e identifica o documento pedido. Desmarque o filtro, salve e busque novamente. Ao reencontrar a mesma vaga, a coleta reavalia a pendência. O anúncio sai de **Vagas para analisar** e aparece em `eligible_jobs` na resposta da API se atender às condições obrigatórias. Para gerar recomendações na inicialização padrão, [configure a avaliação de aderência ao perfil](#avaliar-a-aderência-ao-perfil).
-
-Para filtrar por modalidade, coloque `Trabalho remoto` em **Condições obrigatórias**. Se a fonte informar regime híbrido ou presencial, a triagem descarta a vaga e grava o motivo. Se a fonte omitir a modalidade, a vaga vai para **Vagas para analisar**. Ao mover o critério para **Preferências de classificação** e buscar de novo, a API lista em `eligible_jobs` as vagas elegíveis para avaliação do perfil, com as remotas primeiro. Uma vaga descartada pela condição pode voltar a ser elegível na nova busca.
-
-### Avaliar a aderência ao perfil
-
-Para ativar a avaliação na inicialização padrão, salve um JSON em UTF-8 fora do repositório. A configuração abaixo usa dados fictícios. Preencha `selection_condition` com sua condição de seleção e `evidence` com os trechos de seus currículos ou portfólio que a avaliação deve consultar.
-
-```json
-{
-  "selection_condition": "O perfil documenta experiência com o requisito técnico da vaga.",
-  "evidence": ["Desenvolvi e documentei APIs internas em Python."]
-}
-```
-
-No terminal com `DATABASE_URL` configurada, aponte `CANDIDATURA_PROFILE_FILE` para o arquivo e inicie a API.
-
-```powershell
-$env:CANDIDATURA_PROFILE_FILE = 'C:/caminho/para/perfil.json'
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
-
-A API relê o arquivo a cada inicialização. Com a variável ausente, a busca funciona sem avaliação de perfil nem geração de currículos. Com um arquivo inválido ou inacessível, a inicialização informa o problema. Para usar o CLI oficial, confirme o login pelo ChatGPT, a franquia disponível e o saldo extra zero conforme [Adaptador do Codex CLI](#adaptador-do-codex-cli).
-
-A condição de seleção configurada determina quais vagas elegíveis têm alto potencial. A decisão, o motivo e os trechos citados ficam em `candidatura.profile_assessments`, associados à vaga por `source` e `external_id`. Vagas encaminhadas para análise aparecem no painel e preservam a pendência nas próximas buscas. Testes e integrações Python também podem fornecer `ProfileScreening` diretamente para `create_app`.
-
-Com o banco de teste configurado como descrito abaixo, execute `.\.venv\Scripts\python.exe -m pytest tests/test_profile_screening.py`. Os testes percorrem a aplicação com vagas, perfil e respostas fictícios, incluindo a exclusão do regime híbrido antes do CLI.
+Para usar o CLI oficial, confirme o login pelo ChatGPT, a franquia disponível e o saldo extra zero conforme [Adaptador do Codex CLI](#adaptador-do-codex-cli). Para reproduzir o cadastro, a busca e a retomada com dados fictícios, configure o banco de teste e execute `.\.venv\Scripts\python.exe -m pytest tests/test_candidate_profile.py`.
 
 ### Decidir o que fazer com uma vaga recomendada
 
@@ -119,26 +77,11 @@ O detalhe da vaga mostra o trecho citado para cada afirmação. Se a checagem de
 
 Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest tests/test_resume_generation.py` para reproduzir as ações, a conferência, a pausa e a retomada com o CLI e o portal simulados.
 
-### Agendar a varredura diária
-
-Defina `CANDIDATURA_DAILY_COLLECTION_TIME` no formato `HH:MM` antes de iniciar a API. O horário usa o fuso da máquina. Mantenha a API e o PostgreSQL em execução no minuto escolhido. Para demonstrar o disparo com a fonte simulada, use um horário alguns minutos à frente no mesmo terminal em que configurou `DATABASE_URL`.
-
-```powershell
-$env:CANDIDATURA_DAILY_COLLECTION_TIME = (Get-Date).AddMinutes(2).ToString('HH:mm')
-.\.venv\Scripts\python.exe -m uvicorn app.simulated_sources:create_simulated_app --factory --host 127.0.0.1 --port 8000
-```
-
-No [painel local](http://127.0.0.1:8000/), habilite **Programathor**, marque **Filtrar anúncios que pedem dados bloqueados** e salve antes do horário escolhido. Após o disparo, recarregue a página. **Varredura agendada** mostra o horário configurado, o último disparo e seu resultado. Em um banco novo, o resultado da simulação é uma vaga nova e uma pendência por pedido de RG em **Vagas para analisar**.
-
-O PostgreSQL registra um disparo agendado por data local, inclusive quando a API reinicia durante o minuto configurado. Cada disparo usa as fontes habilitadas naquele momento e percorre o fluxo da busca manual. Se a API estiver parada nesse minuto, a próxima execução agendada será no horário do dia seguinte. Para desativar o agendamento, remova a variável antes de reiniciar a API com `Remove-Item Env:CANDIDATURA_DAILY_COLLECTION_TIME`.
-
-Com o banco de teste configurado, `.\.venv\Scripts\python.exe -m pytest tests/test_collection_schedule.py` atravessa dois dias com relógio controlado e confere o painel, o reinício, as fontes consultadas e a preservação da pendência sem envios.
-
 ### Coletar vagas de fontes reais
 
-Inicie a API com `uvicorn app.main:app` conforme os comandos acima. No menu, habilite **Remote OK** ou **We Work Remotely**, salve e clique em **Buscar vagas**. Consulte as vagas no **Histórico de vagas** ou a resposta de `POST /api/coletas`. Para interromper as consultas a uma fonte, desmarque-a e salve. A próxima busca usa a configuração atual e o histórico mantém as vagas já registradas.
+Inicie a API com `uvicorn app.main:app` conforme os comandos acima. Com o perfil salvo, habilite **Remote OK** ou **We Work Remotely**, salve e clique em **Buscar vagas**. Consulte as vagas no **Histórico de vagas** ou a resposta de `POST /api/coletas`. Para interromper as consultas a uma fonte, desmarque-a e salve. A próxima busca usa a configuração atual e o histórico mantém as vagas já registradas.
 
-A coleta usa os feeds públicos e guarda o link do anúncio na fonte. Em Remote OK, aproveita também o campo `apply_url` quando ele oferece uma URL válida distinta da página do anúncio. O identificador vem de `id` em Remote OK e de `guid` em We Work Remotely. O RSS fornece empresa e cargo juntos em `title` e informa o vencimento em `expires_at`. As vagas vencidas ficam fora da triagem e das recomendações e permanecem no histórico se já tiverem sido coletadas. A descrição é gravada como texto para a triagem e a data armazenada é a da primeira coleta. A modalidade fica sem classificação quando o feed não fornece um campo de modalidade. Se a consulta falhar ou o feed estiver inválido, a busca manual retorna HTTP 502 com o nome da fonte e a execução agendada registra a falha.
+A coleta usa os feeds públicos e guarda o link do anúncio na fonte. Em Remote OK, aproveita também o campo `apply_url` quando ele oferece uma URL válida distinta da página do anúncio. O identificador vem de `id` em Remote OK e de `guid` em We Work Remotely. O RSS fornece empresa e cargo juntos em `title` e informa o vencimento em `expires_at`. As vagas vencidas ficam fora da triagem e das recomendações e permanecem no histórico se já tiverem sido coletadas. A descrição é gravada como texto para a triagem e a data armazenada é a da primeira coleta. A modalidade fica sem classificação quando o feed não fornece um campo de modalidade. Se a consulta falhar ou o feed estiver inválido, a busca retorna HTTP 502 com o nome da fonte.
 
 Em 4 de dezembro de 2026, a consulta GET retornou 100 anúncios em cada feed. A comparação conferiu identificador, cargo, empresa e link de todos os itens, além do texto de uma descrição por fonte. A reprodução dessas respostas pelo endpoint de coleta gravou 200 vagas em um banco temporário e registrou zero tentativas de envio. As instruções dos dois feeds pedem atribuição à origem e preservação dos links. [Remote OK](https://remoteok.com/faq) · [We Work Remotely](https://weworkremotely.com/remote-job-rss-feed)
 

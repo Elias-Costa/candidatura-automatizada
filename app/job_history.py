@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from psycopg.rows import dict_row
 from pydantic import BaseModel
 
+from app.candidate_profile import current_screening
 from app.codex_cli import CodexCliError, CodexUsagePausedError
 from app.collection import CollectedJob
 from app.resume_generation import ResumeClaim, generate_resume, read_resume_version
@@ -225,7 +226,7 @@ def _render_job_detail(
         ("Confirmação do portal", _timestamp(job.application_confirmed_at)),
         ("Comprovante", job.application_receipt),
     )
-    can_request_resume = job.can_generate_resume and not job.checked_resume_claims and request.app.state.profile_screening
+    can_request_resume = job.can_generate_resume and not job.checked_resume_claims and current_screening(request)
     resume = "<p>Nenhuma versão registrada.</p>"
     if job.resume_version_id is not None:
         version_label = "Versão vinculada à tentativa" if job.application_attempt_id else "Versão preparada"
@@ -253,7 +254,7 @@ def _render_job_detail(
             '<p id="resume-status" class="live-status" role="status"></p>'
         )
     elif job.can_generate_resume and not job.checked_resume_claims:
-        resume += "<p>Configure o perfil local para gerar um currículo personalizado.</p>"
+        resume += '<p><a href="/#perfil">Preencha seu perfil</a> para gerar um currículo personalizado.</p>'
 
     decision_controls = ""
     if job.manual_status is None:
@@ -334,7 +335,7 @@ def decide_job(
 @router.post("/historico/vaga/curriculo", include_in_schema=False, response_model=None)
 def request_resume(request: Request, source: JobSource, external_id: str) -> HTMLResponse | RedirectResponse:
     database_url = request.app.state.database_url
-    screening = request.app.state.profile_screening
+    screening = current_screening(request)
     with psycopg.connect(database_url, connect_timeout=5, row_factory=dict_row) as connection:
         row = connection.execute(
             "SELECT * FROM candidatura.jobs WHERE source = %s AND external_id = %s",

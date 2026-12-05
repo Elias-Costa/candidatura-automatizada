@@ -19,6 +19,7 @@ class ProfileScreening(BaseModel):
 
     selection_condition: NonEmptyText
     evidence: tuple[NonEmptyText, ...] = Field(min_length=1)
+    revision: int | None = Field(default=None, exclude=True)
 
 
 class ProfileAssessment(BaseModel):

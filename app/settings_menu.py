@@ -1,12 +1,20 @@
-from datetime import time
 from html import escape
 from pathlib import Path
 from string import Template
 
 from fastapi import APIRouter, Request, Response, status
-from fastapi.responses import HTMLResponse
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import ValidationError
 
-from app.collection_schedule import read_last_daily_collection
+from app.candidate_profile import (
+    MAX_PROFILE_REQUEST_BYTES,
+    ProfileConflictError,
+    ProfileInputError,
+    ProfileUpdate,
+    read_profile,
+    save_profile,
+)
 from app.review_queue import job_query, read_recommended_jobs, read_review_jobs
 from app.settings import JobSource, Settings, read_settings, write_settings
 from app.triage import criteria_keys
@@ -16,34 +24,19 @@ router = APIRouter()
 menu_template = Template(Path(__file__).with_name("settings.html").read_text(encoding="utf-8"))
 
 
-def _daily_collection_summary(database_url: str, daily_time: time | None) -> str:
-    schedule = (
-        f"Horário diário às {daily_time:%H:%M} no fuso da máquina."
-        if daily_time is not None else "Agendamento desativado."
-    )
-    last_run = read_last_daily_collection(database_url)
-    if last_run is None:
-        return f"<p>{schedule}</p><p>Nenhuma varredura agendada registrada.</p>"
-
-    started_at = last_run.started_at.astimezone().strftime("%d/%m/%Y às %H:%M")
-    messages = {
-        "started": "Execução sem resultado registrado.",
-        "paused": "Pausada pelas condições de uso do Codex.",
-        "failed": "Falha durante a varredura. Consulte o registro da aplicação.",
-    }
-    if last_run.status == "completed":
-        count = last_run.new_job_count
-        jobs = "1 vaga nova" if count == 1 else f"{count} vagas novas"
-        sources = ", ".join(last_run.queried_sources or [])
-        source_summary = (
-            f"Fontes consultadas — {escape(sources)}" if sources else "Nenhuma fonte consultada."
+def _criteria_options(options: list[str] | None, active: list[str]) -> str:
+    selected = criteria_keys(active)
+    labels = criteria_keys((options or []) + active)
+    entries = []
+    for key, label in labels.items():
+        label = escape(label)
+        checked = " checked" if key in selected else ""
+        entries.append(
+            f'<li class="criterion"><label class="check-option">'
+            f'<input type="checkbox" value="{label}"{checked}> <span>{label}</span></label>'
+            f'<button type="button" data-remove-criterion aria-label="Remover critério {label}">Remover</button></li>'
         )
-        result = (
-            f"<p>Varredura concluída com {jobs}.</p><p>{source_summary}</p>"
-        )
-    else:
-        result = f"<p>{messages[last_run.status]}</p>"
-    return f"<p>{schedule}</p><p>Último disparo em {started_at}.</p>{result}"
+    return "".join(entries)
 
 
 def _job_list(jobs: list[str], empty: str) -> str:
@@ -62,8 +55,17 @@ def _job_card(source: JobSource, external_id: str, title: str, company: str, rea
 def render_panel(request: Request, *, notice: str = "", status_code: int = 200) -> HTMLResponse:
     database_url = request.app.state.database_url
     settings = read_settings(database_url)
-    # Leia o resultado antes das vagas para que uma varredura concluída já apareça nas listas.
-    daily_collection = _daily_collection_summary(database_url, request.app.state.daily_collection_time)
+    profile = read_profile(database_url)
+    profile_ready = bool(profile.resumes or request.app.state.profile_screening)
+    portfolio_url = escape(str(profile.portfolio_url)) if profile.portfolio_url else ""
+    portfolio_link = (
+        f'<p><a href="{portfolio_url}">Abrir portfólio</a></p>' if portfolio_url else ""
+    )
+    resume_entries = [
+        f'<li><label class="check-option"><input type="checkbox" name="remove-resume" value="{resume.id}">'
+        f'<span>Remover {escape(resume.name)}</span></label></li>'
+        for resume in profile.resumes
+    ]
     source_options = []
     source_readers = request.app.state.source_readers
     for source in sorted(JobSource, key=lambda source: source not in source_readers):
@@ -84,17 +86,21 @@ def render_panel(request: Request, *, notice: str = "", status_code: int = 200) 
         for job in read_recommended_jobs(database_url, list(criteria_keys(settings.preferences)))
     ]
     empty_recommendations = "<p>Nenhuma vaga recomendada.</p>"
-    if request.app.state.profile_screening is None:
-        empty_recommendations += "<p>Configure o perfil local para receber recomendações por aderência.</p>"
-
     return HTMLResponse(
         menu_template.substitute(
             source_options="\n".join(source_options),
-            filter_blocked_data_checked=" checked" if settings.filter_blocked_data else "",
-            blocked_data=escape("\n".join(settings.blocked_data)),
-            requirements=escape("\n".join(settings.requirements)),
-            preferences=escape("\n".join(settings.preferences)),
-            daily_collection=daily_collection,
+            requirements=_criteria_options(settings.requirement_options, settings.requirements),
+            preferences=_criteria_options(settings.preference_options, settings.preferences),
+            profile_revision=profile.revision,
+            selection_condition=escape(profile.selection_condition),
+            portfolio_url=portfolio_url,
+            portfolio_link=portfolio_link,
+            resumes=f'<ul class="profile-resumes" role="list">{"".join(resume_entries)}</ul>'
+            if resume_entries else "",
+            profile_notice='<p class="notice" role="status">Perfil salvo.</p>'
+            if request.query_params.get("perfil") == "salvo" else "",
+            profile_action="" if profile_ready else '<a href="#perfil">Preencha seu perfil para buscar vagas</a>',
+            search_disabled="" if profile_ready else ' disabled aria-describedby="search-help"',
             collection_notice=notice,
             review_queue=_job_list(review_items, '<p class="empty-state">Nenhuma vaga aguardando análise.</p>'),
             recommendations=_job_list(recommended_items, f'<div class="empty-state">{empty_recommendations}</div>'),
@@ -122,4 +128,32 @@ def settings_menu(request: Request) -> HTMLResponse:
 @router.put("/api/configuracoes", status_code=status.HTTP_204_NO_CONTENT)
 def save_settings(request: Request, settings: Settings) -> Response:
     write_settings(request.app.state.database_url, settings)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put("/api/perfil", status_code=status.HTTP_204_NO_CONTENT)
+async def update_profile(request: Request) -> Response:
+    def error(field: str, message: str, code: int = 422) -> JSONResponse:
+        return JSONResponse({"field": field, "message": message}, status_code=code)
+
+    raw_body = bytearray()
+    async for chunk in request.stream():
+        if len(raw_body) + len(chunk) > MAX_PROFILE_REQUEST_BYTES:
+            return error("resumes", "Envie menos arquivos de cada vez.", 413)
+        raw_body.extend(chunk)
+    try:
+        update = ProfileUpdate.model_validate_json(raw_body)
+    except ValidationError as invalid:
+        field = invalid.errors(include_input=False)[0]["loc"]
+        if field and field[0] == "portfolio_url":
+            return error("portfolio-url", "Informe um link válido que comece com https:// ou http://.")
+        if field and field[0] == "selection_condition":
+            return error("selection-condition", "Escreva a regra usada para recomendar vagas.")
+        return error("resumes", "Confira os arquivos. O limite de cada PDF é 10 MB.")
+    try:
+        await run_in_threadpool(save_profile, request.app.state.database_url, update)
+    except ProfileInputError as invalid:
+        return error(invalid.field, str(invalid))
+    except ProfileConflictError as conflict:
+        return error("", str(conflict), 409)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

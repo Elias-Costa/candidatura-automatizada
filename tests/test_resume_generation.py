@@ -130,7 +130,6 @@ def simulated_cli(monkeypatch, exhausted_at, usage_response):
 def configure_sources(client: TestClient, *sources: JobSource) -> None:
     settings = {
         "enabled_sources": list(sources),
-        "blocked_data": ["RG", "CPF"],
         "authorized_destinations": [],
         "requirements": [],
         "preferences": [],
@@ -173,12 +172,9 @@ def assert_manual_application_download(client: TestClient, job: SourceJob, versi
 
 
 def test_resumes_stay_linked_to_their_jobs_and_evidence_after_restart(
-    empty_database, monkeypatch, simulated_cli, simulated_portal, tmp_path,
+    empty_database, monkeypatch, simulated_cli, simulated_portal, pdf_resume,
 ):
     monkeypatch.setenv("DATABASE_URL", empty_database)
-    profile_file = tmp_path / "perfil.json"
-    profile_file.write_text(SCREENING.model_dump_json(), encoding="utf-8")
-    monkeypatch.setenv("CANDIDATURA_PROFILE_FILE", str(profile_file))
     portal_link, portal_requests = simulated_portal
     api_job = API_JOB.model_copy(update={"link": portal_link})
     jobs = {**JOBS, JobSource.PROGRAMATHOR: api_job}
@@ -191,6 +187,11 @@ def test_resumes_stay_linked_to_their_jobs_and_evidence_after_restart(
     versions = {}
 
     with TestClient(app) as client:
+        assert client.put("/api/perfil", json={
+            "revision": 0,
+            "selection_condition": SCREENING.selection_condition,
+            "new_resumes": [pdf_resume("curriculo.pdf", *SCREENING.evidence)],
+        }).status_code == 204
         configure_sources(client, *readers)
         [action] = re.findall(r'<form action="([^"]+)" method="post" ', client.get("/").text)
         assert client.post(action, follow_redirects=False).status_code == 303
@@ -492,7 +493,7 @@ def test_a_draft_requires_faithful_reviews_for_every_claim(
 
 @pytest.mark.parametrize(("claim", "faithful"), [(FAITHFUL_MIGRATION, True), (LEADERSHIP_CLAIM, False)])
 def test_existing_resume_keeps_its_id_and_requires_review(
-    empty_database, monkeypatch, simulated_cli, claim, faithful,
+    empty_database, monkeypatch, simulated_cli, claim, faithful, downgrade_profile_schema,
 ):
     monkeypatch.setenv("DATABASE_URL", empty_database)
     _, reviews, draft_calls, review_calls = simulated_cli
@@ -503,12 +504,13 @@ def test_existing_resume_keeps_its_id_and_requires_review(
     params = {"source": JobSource.GUPY, "external_id": MIGRATION_JOB.external_id}
     download_path = "/historico/vaga/curriculo"
 
-    with TestClient(create_app(source_readers=readers)) as client:
+    with TestClient(create_app(source_readers=readers, profile_screening=SCREENING)) as client:
         configure_sources(client, *readers)
         assert client.post("/api/coletas").status_code == 200
         assert client.get(download_path, params=params).status_code == 404
 
     with psycopg.connect(empty_database) as connection:
+        downgrade_profile_schema(connection)
         connection.execute("ALTER TABLE candidatura.resume_versions DROP COLUMN fidelity_checked")
         connection.execute(
             "ALTER TABLE candidatura.jobs DROP COLUMN resume_usage_paused_at, "

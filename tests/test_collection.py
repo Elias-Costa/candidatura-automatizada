@@ -14,7 +14,7 @@ from app.settings import JobSource
 
 
 def test_manual_collection_queries_only_enabled_source_and_preserves_job_after_restart(
-    empty_database: str, monkeypatch: pytest.MonkeyPatch
+    empty_database: str, monkeypatch: pytest.MonkeyPatch, screening
 ) -> None:
     monkeypatch.setenv("DATABASE_URL", empty_database)
     listing = SourceJob(
@@ -33,13 +33,12 @@ def test_manual_collection_queries_only_enabled_source_and_preserves_job_after_r
     }
     settings = {
         "enabled_sources": ["Programathor"],
-        "blocked_data": ["RG", "CPF"],
         "authorized_destinations": ["https://segunda-fonte.example"],
         "requirements": [],
         "preferences": [],
     }
 
-    with TestClient(create_app(source_readers=readers)) as client:
+    with TestClient(create_app(source_readers=readers, profile_screening=screening)) as client:
         assert client.put("/api/configuracoes", json=settings).status_code == 204
         started_at = datetime.now(UTC)
         response = client.post("/api/coletas")
@@ -56,7 +55,7 @@ def test_manual_collection_queries_only_enabled_source_and_preserves_job_after_r
     enabled_reader.assert_called_once_with()
     disabled_reader.assert_not_called()
 
-    with TestClient(create_app(source_readers=readers)) as client:
+    with TestClient(create_app(source_readers=readers, profile_screening=screening)) as client:
         response = client.post("/api/coletas")
 
     assert response.status_code == 200
@@ -80,7 +79,7 @@ def test_manual_collection_queries_only_enabled_source_and_preserves_job_after_r
 
 
 def test_manual_collection_displays_no_sources_and_recovers_from_failures(
-    empty_database: str, monkeypatch: pytest.MonkeyPatch
+    empty_database: str, monkeypatch: pytest.MonkeyPatch, screening
 ) -> None:
     monkeypatch.setenv("DATABASE_URL", empty_database)
     reader = Mock(side_effect=[
@@ -90,12 +89,12 @@ def test_manual_collection_displays_no_sources_and_recovers_from_failures(
     ])
     browser = {"Accept": "text/html"}
 
-    with TestClient(create_app(source_readers={JobSource.PROGRAMATHOR: reader})) as client:
+    with TestClient(create_app(source_readers={JobSource.PROGRAMATHOR: reader}, profile_screening=screening)) as client:
         empty = client.post("/coletas", headers=browser)
         assert "Nenhuma fonte consultada." in empty.text
         reader.assert_not_called()
 
-        settings = {"enabled_sources": ["Programathor"], "blocked_data": [], "requirements": [], "preferences": []}
+        settings = {"enabled_sources": ["Programathor"], "requirements": [], "preferences": []}
         assert client.put("/api/configuracoes", json=settings).status_code == 204
         for code, title, detail in (
             (502, "Falha durante a busca.", "Falha no feed simulado."),
