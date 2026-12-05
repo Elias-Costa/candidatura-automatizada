@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.candidate_profile import current_screening
 from app.codex_cli import CodexCliError, CodexUsagePausedError
+from app.codex_connection import CodexConnection, router as codex_connection
 from app.collection import CollectionResult, SourceReader, collect_jobs
 from app.database import initialize_database, read_schema_version
 from app.job_history import router as job_history
@@ -34,7 +35,11 @@ async def lifespan(
     app.state.profile_screening = profile_screening() if callable(profile_screening) else profile_screening
     await run_in_threadpool(initialize_database, database_url)
     app.state.database_url = database_url
-    yield
+    app.state.codex_connection = CodexConnection()
+    try:
+        yield
+    finally:
+        await run_in_threadpool(app.state.codex_connection.close)
 
 
 def health(request: Request) -> dict[str, str | int]:
@@ -115,6 +120,7 @@ def create_app(
     app.add_api_route("/coletas", collect_from_panel, methods=["POST"], include_in_schema=False, response_model=None)
     app.mount("/static", StaticFiles(directory=Path(__file__).with_name("static")), name="static")
     app.include_router(settings_menu)
+    app.include_router(codex_connection)
     app.include_router(job_history)
     return app
 

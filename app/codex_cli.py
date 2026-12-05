@@ -2,13 +2,16 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic
 from typing import TextIO, TypeVar
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -18,6 +21,8 @@ AUTH_STORE = 'cli_auth_credentials_store="auto"'
 CHATGPT_URL = 'chatgpt_base_url="https://chatgpt.com/backend-api/"'
 ACCOUNT_CHECK_TIMEOUT = 10
 ACCOUNT_CHECK_FAILED = "Não foi possível confirmar a franquia e os créditos pelo Codex CLI."
+BROWSER_LOGIN_TIMEOUT = 300
+BROWSER_LOGIN_FAILED = "Não foi possível conectar a conta do ChatGPT."
 AUTH_AND_PROVIDER_OVERRIDES = {
     "CODEX_ACCESS_TOKEN",
     "CODEX_API_KEY",
@@ -99,38 +104,47 @@ def _rpc_result(replies: Queue[str | None], request_id: int) -> dict:
     raise CodexUsagePausedError(ACCOUNT_CHECK_FAILED)
 
 
-def _read_account_usage(executable: str, directory: Path, env: dict[str, str]) -> _AccountUsage:
+@contextmanager
+def _app_server(
+    executable: str, directory: Path, env: dict[str, str]
+) -> Iterator[tuple[Callable[[dict], None], Queue[str | None]]]:
     temporary_state = json.dumps(directory.as_posix())
     command = [
         executable, "app-server", "--listen", "stdio://", "-c", AUTH_STORE, "-c", CHATGPT_URL,
         "-c", f"sqlite_home={temporary_state}", "-c", f"log_dir={temporary_state}",
     ]
     replies: Queue[str | None] = Queue()
-    requests = (
-        {"method": "initialize", "id": 1, "params": {
-            "clientInfo": {"name": "candidatura_automatizada", "version": "1.0"},
-        }},
-        {"method": "initialized", "params": {}},
-        {"method": "account/rateLimits/read", "id": 2, "params": {"excludeResetCreditDetails": True}},
-    )
+    with subprocess.Popen(
+        command, cwd=directory, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace",
+    ) as process:
+        assert process.stdin is not None and process.stdout is not None
+        stream = process.stdin
+        reader = Thread(target=_read_rpc_lines, args=(process.stdout, replies), daemon=True)
+        reader.start()
+
+        def send(message: dict) -> None:
+            stream.write(json.dumps(message) + "\n")
+            stream.flush()
+
+        try:
+            send({"method": "initialize", "id": 1, "params": {
+                "clientInfo": {"name": "candidatura_automatizada", "version": "1.0"},
+            }})
+            _rpc_result(replies, 1)
+            send({"method": "initialized", "params": {}})
+            yield send, replies
+        finally:
+            if process.poll() is None:
+                process.kill()
+            reader.join(timeout=1)
+
+
+def _read_account_usage(executable: str, directory: Path, env: dict[str, str]) -> _AccountUsage:
     try:
-        with subprocess.Popen(
-            command, cwd=directory, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace",
-        ) as process:
-            assert process.stdin is not None and process.stdout is not None
-            reader = Thread(target=_read_rpc_lines, args=(process.stdout, replies), daemon=True)
-            reader.start()
-            try:
-                for request in requests:
-                    process.stdin.write(json.dumps(request) + "\n")
-                    process.stdin.flush()
-                    if "id" in request:
-                        result = _rpc_result(replies, request["id"])
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                reader.join(timeout=1)
+        with _app_server(executable, directory, env) as (send, replies):
+            send({"method": "account/rateLimits/read", "id": 2, "params": {"excludeResetCreditDetails": True}})
+            result = _rpc_result(replies, 2)
         return _AccountUsage.model_validate(result, strict=True)
     except (OSError, ValidationError):
         raise CodexUsagePausedError(ACCOUNT_CHECK_FAILED) from None
@@ -174,28 +188,90 @@ def _run(
         raise CodexCliError("Não foi possível executar o Codex CLI.") from None
 
 
-def run_codex(prompt: str, response_model: type[ResponseModel]) -> ResponseModel:
-    """Executa uma tarefa e devolve apenas a resposta validada."""
-    executable = shutil.which("codex.exe" if os.name == "nt" else "codex")
-    if executable is None:
-        raise CodexCliError("Coloque o executável do Codex CLI oficial no PATH.")
+def find_codex() -> str | None:
+    return shutil.which("codex.exe" if os.name == "nt" else "codex")
 
-    env = {
+
+def _codex_env() -> dict[str, str]:
+    return {
         key: value
         for key, value in os.environ.items()
         if key.upper() not in AUTH_AND_PROVIDER_OVERRIDES
     }
+
+
+def _has_chatgpt_login(executable: str, directory: Path, env: dict[str, str]) -> bool:
+    login = _run(
+        [executable, "-c", AUTH_STORE, "login", "status"],
+        directory=directory,
+        env=env,
+        timeout=ACCOUNT_CHECK_TIMEOUT,
+    )
+    login_lines = (login.stdout + "\n" + login.stderr).splitlines()
+    return login.returncode == 0 and "Logged in using ChatGPT" in login_lines
+
+
+def has_chatgpt_login(executable: str) -> bool:
+    with TemporaryDirectory(prefix="candidatura-codex-") as directory:
+        return _has_chatgpt_login(executable, Path(directory), _codex_env())
+
+
+def browser_chatgpt_login(executable: str, ready: Callable[[str], None], stopping: Event) -> None:
+    try:
+        with TemporaryDirectory(prefix="candidatura-codex-") as directory:
+            with _app_server(executable, Path(directory), _codex_env()) as (send, replies):
+                send({"method": "account/login/start", "id": 2, "params": {"type": "chatgpt"}})
+                result = _rpc_result(replies, 2)
+                auth_url, login_id = result.get("authUrl"), result.get("loginId")
+                if result.get("type") != "chatgpt" or not isinstance(login_id, str) or not login_id:
+                    raise CodexCliError(BROWSER_LOGIN_FAILED)
+                if not isinstance(auth_url, str):
+                    raise CodexCliError(BROWSER_LOGIN_FAILED)
+                parsed_url = urlsplit(auth_url)
+                if (
+                    parsed_url.scheme != "https"
+                    or parsed_url.hostname not in {"auth.openai.com", "chatgpt.com"}
+                    or parsed_url.username is not None
+                    or parsed_url.port not in {None, 443}
+                ):
+                    raise CodexCliError(BROWSER_LOGIN_FAILED)
+                ready(auth_url)
+                _wait_for_browser_login(replies, login_id, stopping)
+    except (OSError, ValueError, CodexUsagePausedError):
+        raise CodexCliError(BROWSER_LOGIN_FAILED) from None
+
+
+def _wait_for_browser_login(replies: Queue[str | None], login_id: str, stopping: Event) -> None:
+    deadline = monotonic() + BROWSER_LOGIN_TIMEOUT
+    while not stopping.is_set() and (remaining := deadline - monotonic()) > 0:
+        try:
+            line = replies.get(timeout=min(1, remaining))
+        except Empty:
+            continue
+        if line is None:
+            break
+        message = json.loads(line)
+        if not isinstance(message, dict) or message.get("method") != "account/login/completed":
+            continue
+        params = message.get("params")
+        if not isinstance(params, dict) or params.get("loginId") != login_id:
+            continue
+        if params.get("success") is True:
+            return
+        break
+    raise CodexCliError(BROWSER_LOGIN_FAILED)
+
+
+def run_codex(prompt: str, response_model: type[ResponseModel]) -> ResponseModel:
+    """Executa uma tarefa e devolve apenas a resposta validada."""
+    executable = find_codex()
+    if executable is None:
+        raise CodexCliError("Coloque o executável do Codex CLI oficial no PATH.")
+
+    env = _codex_env()
     with TemporaryDirectory(prefix="candidatura-codex-") as temp_directory:
         directory = Path(temp_directory)
-        # Verifica o mesmo armazenamento de login que será usado no exec.
-        login = _run(
-            [executable, "-c", AUTH_STORE, "login", "status"],
-            directory=directory,
-            env=env,
-            timeout=10,
-        )
-        login_lines = (login.stdout + "\n" + login.stderr).splitlines()
-        if login.returncode != 0 or "Logged in using ChatGPT" not in login_lines:
+        if not _has_chatgpt_login(executable, directory, env):
             raise CodexCliError("Entre no Codex CLI oficial com a conta ChatGPT.")
 
         schema = directory / "schema.json"

@@ -55,7 +55,15 @@ Em **Configurações**, habilite **Remote OK** ou **We Work Remotely**. Marque o
 
 Com o perfil salvo, clique em **Buscar vagas**. A triagem verifica as condições obrigatórias e prioriza as vagas que atendem a mais preferências. A avaliação usa a regra e os currículos salvos no momento da busca. Nas chamadas diretas à API, uma busca sem perfil salvo retorna HTTP 409.
 
-Para usar o CLI oficial, confirme o login pelo ChatGPT, a franquia disponível e o saldo extra zero conforme [Adaptador do Codex CLI](#adaptador-do-codex-cli). Para reproduzir o cadastro, a busca e a retomada com dados fictícios, configure o banco de teste e execute `.\.venv\Scripts\python.exe -m pytest tests/test_candidate_profile.py`.
+Conecte a conta em **Configurações → Conta Codex** para usar a avaliação e gerar currículos. Para reproduzir o cadastro, a busca e a retomada com dados fictícios, configure o banco de teste e execute `.\.venv\Scripts\python.exe -m pytest tests/test_candidate_profile.py`.
+
+### Conectar a conta do ChatGPT pelo painel
+
+Instale o Codex CLI oficial na mesma máquina em que o sistema roda e deixe o executável no `PATH` usado pela aplicação. No Windows, ele precisa estar disponível como `codex.exe`. [Instalação do Codex CLI](https://learn.chatgpt.com/docs/codex/cli#install-codex)
+
+No [painel local](http://127.0.0.1:8000/#conta-codex), clique em **Conectar conta do ChatGPT** e conclua o login na página oficial. Caso a aba não abra automaticamente, use **Continuar no ChatGPT (nova aba)**. O painel exibe **Conta conectada** quando o CLI confirma o login. O Codex guarda as credenciais no armazenamento do usuário que executa a aplicação. [Autenticação do Codex](https://learn.chatgpt.com/docs/auth#sign-in-with-chatgpt)
+
+A conexão identifica o login. A verificação de franquia incluída e créditos ocorre antes de cada tarefa de IA, conforme o [adaptador do Codex CLI](#adaptador-do-codex-cli).
 
 ### Decidir o que fazer com uma vaga recomendada
 
@@ -121,6 +129,8 @@ A suíte verifica a inicialização em banco vazio, as migrações, a coleta nas
 Ao terminar, encerre o Uvicorn com `Ctrl+C`. Se tiver iniciado a instância isolada, execute `pg_ctl -D $dados -m fast -w stop` no terminal em que definiu `$dados`.
 
 ## Adaptador do Codex CLI
+
+`/api/codex` consulta a instalação e o login. **Conectar conta do ChatGPT** inicia o fluxo gerenciado do Codex App Server. A aplicação mantém o processo local aberto enquanto o usuário autentica e acompanha o resultado. [Login do App Server pelo navegador](https://learn.chatgpt.com/docs/app-server#3-log-in-with-chatgpt-browser-flow)
 
 `app.codex_cli.run_codex` localiza o executável oficial no `PATH` e verifica o login pelo ChatGPT. Antes de cada tarefa de aderência, geração ou conferência, consulta `account/rateLimits/read` pelo Codex App Server. A tarefa só segue para `codex exec` quando `ordinaryUsageAllowed` confirma franquia disponível e o serviço confirma ausência de créditos utilizáveis. Saldo disponível, resposta ausente ou dados inconclusivos deixam a tarefa pendente. [Protocolo do Codex CLI 0.173.0-alpha.4.1](https://github.com/openai/codex/blob/rust-v0.173.0-alpha.4.1/codex-rs/app-server-protocol/schema/json/v2/GetAccountRateLimitsResponse.json)
 

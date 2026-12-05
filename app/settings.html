@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/static/painel.css">
   <script src="/static/acoes.js" defer></script>
   <script src="/static/painel.js" defer></script>
+  <script src="/static/conexao-codex.js" defer></script>
 </head>
 <body>
   <a class="button skip-link" href="#conteudo">Ir para o conteúdo</a>
@@ -79,6 +80,18 @@
       <div class="section-heading">
         <h2 id="settings-title">Configurações</h2>
       </div>
+      <section id="conta-codex" class="panel codex-connection" aria-labelledby="codex-title">
+        <h3 id="codex-title">Conta Codex</h3>
+        <p id="codex-status" class="live-status" role="status" tabindex="-1">Verificando a conexão…</p>
+        <div class="actions">
+          <button id="connect-codex" type="button" class="primary" hidden>Conectar conta do ChatGPT</button>
+          <a id="open-codex-login" class="button" target="_blank" rel="noopener noreferrer" hidden>
+            Continuar no ChatGPT (nova aba)
+          </a>
+          <a id="install-codex" href="https://learn.chatgpt.com/docs/codex/cli#install-codex"
+             target="_blank" rel="noopener noreferrer" hidden>Instruções para instalar o Codex CLI</a>
+        </div>
+      </section>
       <form id="settings-form" method="post">
         <div class="settings-grid">
           <fieldset class="panel" aria-describedby="sources-help">
