@@ -1,3 +1,4 @@
+import json
 import re
 from html import escape, unescape
 from unittest.mock import Mock
@@ -7,6 +8,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from app import profile_screening
 from app.main import create_app
 from app.settings import JobSource
 from app.simulated_sources import read_simulated_programathor
@@ -26,6 +28,15 @@ def test_panel_opens_the_pending_job_and_preserves_it_after_restart_and_collecti
     eligible_listing = listing.model_copy(
         update={"external_id": "elegivel", "title": "Vaga elegível", "description": "Desenvolvimento web.", "work_mode": WorkMode.REMOTE}
     )
+
+    def evaluate_profile(prompt, model):
+        listing_data = json.loads(prompt.split("\n\n", 1)[1])["vaga"]
+        return model(
+            decision="selected" if listing_data["work_mode"] is None else "discarded",
+            reason="Parecer de aderência da vaga fictícia.", evidence=list(screening.evidence),
+        )
+
+    monkeypatch.setattr(profile_screening, "run_codex", evaluate_profile)
     enabled_reader = Mock(return_value=[listing, eligible_listing])
     disabled_reader = Mock(return_value=[])
     readers = {JobSource.PROGRAMATHOR: enabled_reader, JobSource.LINKEDIN_JOBS: disabled_reader}

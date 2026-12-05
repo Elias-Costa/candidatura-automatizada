@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
@@ -51,7 +53,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         ).fetchone()
 
     with TestClient(create_app(source_readers=readers, profile_screening=screening)) as client:
-        assert client.get("/health").json()["schema_version"] == 18
+        assert client.get("/health").json()["schema_version"] == 19
         response = client.post("/api/coletas")
         assert response.status_code == 200
         assert response.json()["new_jobs"] == []
@@ -63,7 +65,7 @@ def test_collection_triages_existing_job_after_schema_upgrade(
         (*original_job, "ready_for_screening", None,
          None, None, None, None, None,
          None, None, None, None, None,
-         None, None, None, None, 1, [])
+         None, None, None, None, 1, [], listing.published_at)
     ]
 
 
@@ -78,6 +80,7 @@ def test_collection_applies_remote_requirement_then_ranks_the_same_jobs_after_re
         description="Desenvolvimento Python.",
         link="https://vagas.example/vagas/remota",
         work_mode=WorkMode.REMOTE,
+        published_at=datetime.now(UTC),
     )
     hybrid_job = remote_job.model_copy(
         update={
@@ -119,8 +122,9 @@ def test_collection_applies_remote_requirement_then_ranks_the_same_jobs_after_re
         assert [job["external_id"] for job in response.json()["eligible_jobs"]] == ["remota"]
         assert len(response.json()["new_jobs"]) == 4
         panel = client.get("/").text
-        assert unknown_job.link in panel
-        assert "Trabalho remoto é obrigatório e a modalidade da vaga não foi informada." in panel
+        assert unknown_job.link not in panel
+        detail = client.get("/historico/vaga", params={"source": JobSource.PROGRAMATHOR, "external_id": unknown_job.external_id})
+        assert "Trabalho remoto é obrigatório e a modalidade da vaga não foi informada." in detail.text
         assert blocked_job.link not in panel
         assert hybrid_job.link not in panel
 

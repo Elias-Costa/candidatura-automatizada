@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from html import escape
 
 from fastapi import FastAPI
@@ -9,6 +10,7 @@ from app.settings import JobSource
 
 
 SIMULATED_JOB_PATH = "/simulacao/vagas/simulada-001"
+SIMULATED_PUBLISHED_AT = datetime.now(UTC)
 
 
 def read_simulated_programathor() -> list[SourceJob]:
@@ -19,6 +21,7 @@ def read_simulated_programathor() -> list[SourceJob]:
             company="Empresa Fictícia",
             description="Vaga fictícia. Para se candidatar, informe o RG.",
             link=SIMULATED_JOB_PATH,
+            published_at=SIMULATED_PUBLISHED_AT,
         )
     ]
 

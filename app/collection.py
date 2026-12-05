@@ -8,9 +8,9 @@ from langgraph.runtime import Runtime
 from psycopg.rows import dict_row
 from pydantic import AwareDatetime, BaseModel, Field
 
-from app.profile_screening import ProfileScreening, assess_profile
-from app.settings import JobSource, read_settings
-from app.triage import REMOTE_CRITERION, WorkMode, assess_criteria, criteria_keys, screen_job
+from app.profile_screening import PreparedSearch, ProfileScreening, assess_profile, read_or_prepare_search
+from app.settings import JobSource, Settings, read_settings
+from app.triage import REMOTE_CRITERION, WorkMode, assess_criteria, criteria_keys, explicit_work_mode, screen_job
 
 
 class SourceJob(BaseModel):
@@ -21,6 +21,7 @@ class SourceJob(BaseModel):
     link: str
     application_link: str | None = None
     work_mode: WorkMode | None = None
+    published_at: AwareDatetime | None = None
     expires_at: AwareDatetime | None = Field(default=None, exclude=True)
 
 
@@ -49,9 +50,12 @@ class CollectionContext(TypedDict):
     database_url: str
     source_readers: Mapping[JobSource, SourceReader]
     profile_screening: ProfileScreening
+    started_at: datetime
 
 
 class CollectionState(TypedDict, total=False):
+    settings: Settings
+    prepared_profile: PreparedSearch
     listings: list[tuple[JobSource, SourceJob]]
     expired_listings: list[tuple[JobSource, ExpiredListing]]
     requirements: dict[str, str]
@@ -59,12 +63,27 @@ class CollectionState(TypedDict, total=False):
     queried_sources: list[JobSource]
     new_jobs: list[CollectedJob]
     eligible_jobs: list[CollectedJob]
+    screening_jobs: list[CollectedJob]
     recommended_jobs: list[CollectedJob]
 
 
-def _read_sources(_state: CollectionState, runtime: Runtime[CollectionContext]) -> CollectionState:
+def _prepare_search(_state: CollectionState, runtime: Runtime[CollectionContext]) -> CollectionState:
     settings = read_settings(runtime.context["database_url"])
+    if not set(settings.enabled_sources).intersection(runtime.context["source_readers"]):
+        return {"settings": settings}
+    return {
+        "settings": settings,
+        "prepared_profile": read_or_prepare_search(
+            runtime.context["database_url"], runtime.context["profile_screening"],
+        ),
+    }
+
+
+def _read_sources(state: CollectionState, runtime: Runtime[CollectionContext]) -> CollectionState:
+    settings = state["settings"]
     enabled_sources = set(settings.enabled_sources)
+    started_at = runtime.context["started_at"]
+    cutoff = settings.publication_period.cutoff(started_at)
     queried_sources = []
     listings = []
     expired_listings = []
@@ -74,7 +93,7 @@ def _read_sources(_state: CollectionState, runtime: Runtime[CollectionContext]) 
             for job in read_source():
                 if isinstance(job, ExpiredListing):
                     expired_listings.append((source, job))
-                else:
+                elif job.published_at is not None and cutoff <= job.published_at <= started_at:
                     listings.append((source, job))
 
     return {
@@ -95,7 +114,7 @@ def _screen_listing(job: SourceJob, state: CollectionState) -> tuple[str, str | 
         remote_preferred=REMOTE_CRITERION in preferences,
     )
     matched = [REMOTE_CRITERION] if job.work_mode == WorkMode.REMOTE else []
-    if status != "ready_for_screening":
+    if status == "discarded":
         return status, reason, matched
 
     criteria = {key: label for key, label in (preferences | requirements).items() if key != REMOTE_CRITERION}
@@ -103,10 +122,14 @@ def _screen_listing(job: SourceJob, state: CollectionState) -> tuple[str, str | 
         job.model_dump(include={"title", "company", "description", "work_mode"}, mode="json"), criteria
     )
     mandatory = {key: item for key, item in assessments.items() if key in requirements}
-    for result, status in (("unmet", "discarded"), ("unknown", "awaiting_review")):
-        issues = [f"{requirements[key]} — {item.reason}" for key, item in mandatory.items() if item.status == result]
-        if issues:
-            return status, " ".join(issues), matched
+    failed = [f"{requirements[key]} — {item.reason}" for key, item in mandatory.items() if item.status == "unmet"]
+    if failed:
+        return "discarded", " ".join(failed), matched
+    unknown = [f"{requirements[key]} — {item.reason}" for key, item in mandatory.items() if item.status == "unknown"]
+    if status == "awaiting_review" and reason:
+        unknown.insert(0, reason)
+    if unknown:
+        return "awaiting_review", " ".join(unknown), matched
 
     matched.extend(key for key, item in assessments.items() if key in preferences and item.status == "met")
     reasons = [f"{requirements[key]} — {item.reason}" for key, item in mandatory.items()]
@@ -119,10 +142,10 @@ def _triage_and_store(
     state: CollectionState, runtime: Runtime[CollectionContext]
 ) -> CollectionState:
     if not state["listings"] and not state["expired_listings"]:
-        return {"new_jobs": [], "eligible_jobs": []}
+        return {"new_jobs": [], "eligible_jobs": [], "screening_jobs": []}
 
     new_jobs = []
-    eligible_by_id = {}
+    screening_by_id = {}
     preference_keys = state["preferences"].keys()
     screening = runtime.context["profile_screening"]
     with psycopg.connect(
@@ -143,6 +166,8 @@ def _triage_and_store(
         for source, job in state["listings"]:
             if (source, job.external_id) in frozen_ids or (job.expires_at and job.expires_at <= datetime.now(UTC)):
                 continue
+            if job.work_mode is None:
+                job = job.model_copy(update={"work_mode": explicit_work_mode(job.description)})
             triage_status, reason, matched = _screen_listing(job, state)
             evaluated.append({
                 "source": source.value,
@@ -167,10 +192,11 @@ def _triage_and_store(
                 """
                 INSERT INTO candidatura.jobs (
                     source, external_id, title, company, description, link, application_link, work_mode,
-                    expires_at, triage_status, triage_reason, matched_preferences
+                    expires_at, published_at, triage_status, triage_reason, matched_preferences
                 ) VALUES (
                     %(source)s, %(external_id)s, %(title)s, %(company)s, %(description)s, %(link)s, %(application_link)s,
-                    %(work_mode)s, %(expires_at)s, %(triage_status)s, %(triage_reason)s, %(matched_preferences)s
+                    %(work_mode)s, %(expires_at)s, %(published_at)s, %(triage_status)s, %(triage_reason)s,
+                    %(matched_preferences)s
                 )
                 ON CONFLICT (source, external_id) DO NOTHING
                 RETURNING *
@@ -185,7 +211,7 @@ def _triage_and_store(
                     UPDATE candidatura.jobs AS jobs
                     SET title = %(title)s, company = %(company)s, description = %(description)s,
                         link = %(link)s, application_link = %(application_link)s,
-                        work_mode = %(work_mode)s, expires_at = %(expires_at)s,
+                        work_mode = %(work_mode)s, expires_at = %(expires_at)s, published_at = %(published_at)s,
                         matched_preferences = %(matched_preferences)s,
                         listing_revision = listing_revision + CASE
                             WHEN (title, company, description, work_mode) IS DISTINCT FROM
@@ -209,22 +235,30 @@ def _triage_and_store(
                 ).fetchone()
 
             identity = (values["source"], values["external_id"])
-            if row is not None and row["triage_status"] == "ready_for_screening" and not row.get("profile_review_pending"):
+            if (
+                row is not None and row["triage_status"] in {"ready_for_screening", "awaiting_review"}
+                and not row.get("profile_review_pending")
+            ):
                 score = len(preference_keys & set(row["matched_preferences"]))
-                eligible_by_id[identity] = (CollectedJob.model_validate(row), score)
+                screening_by_id[identity] = (CollectedJob.model_validate(row), score, row["triage_status"])
             else:
-                eligible_by_id.pop(identity, None)
+                screening_by_id.pop(identity, None)
 
-    ranked_jobs = sorted(eligible_by_id.values(), key=lambda item: item[1], reverse=True)
-    eligible_jobs = [job for job, _score in ranked_jobs]
-    return {"new_jobs": new_jobs, "eligible_jobs": eligible_jobs}
+    ranked_jobs = sorted(screening_by_id.values(), key=lambda item: item[1], reverse=True)
+    return {
+        "new_jobs": new_jobs,
+        "eligible_jobs": [job for job, _score, status in ranked_jobs if status == "ready_for_screening"],
+        "screening_jobs": [job for job, _score, _status in ranked_jobs],
+    }
 
 
 def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]) -> CollectionState:
     screening = runtime.context["profile_screening"]
     recommended_jobs = []
-    for job in state["eligible_jobs"]:
-        assessment = assess_profile(job, screening)
+    eligible_ids = {(job.source, job.external_id) for job in state["eligible_jobs"]}
+    for job in state["screening_jobs"]:
+        eligible = (job.source, job.external_id) in eligible_ids
+        assessment = assess_profile(job, screening, state["prepared_profile"])
         with psycopg.connect(runtime.context["database_url"], connect_timeout=5) as connection:
             if screening.revision is not None and connection.execute(
                 "SELECT 1 FROM candidatura.candidate_profile WHERE singleton AND revision = %s FOR SHARE",
@@ -241,7 +275,7 @@ def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]
                 FROM candidatura.jobs
                 WHERE source = %(source)s AND external_id = %(external_id)s
                   AND listing_revision = %(listing_revision)s
-                  AND triage_status = 'ready_for_screening'
+                  AND triage_status = %(triage_status)s
                   AND (expires_at IS NULL OR expires_at > statement_timestamp())
                   AND manual_status IS NULL
                   AND application_review_reason IS NULL
@@ -258,19 +292,22 @@ def _screen_profiles(state: CollectionState, runtime: Runtime[CollectionContext]
                 {
                     "source": job.source.value, "external_id": job.external_id,
                     "profile_revision": screening.revision,
+                    "triage_status": "ready_for_screening" if eligible else "awaiting_review",
                     "listing_revision": job.listing_revision, **assessment.model_dump(),
                 },
             )
-            if result.rowcount == 1 and assessment.decision == "selected":
+            if result.rowcount == 1 and eligible and assessment.decision == "selected":
                 recommended_jobs.append(job)
     return {"recommended_jobs": recommended_jobs}
 
 
 builder = StateGraph(CollectionState, context_schema=CollectionContext)
+builder.add_node("prepare_search", _prepare_search)
 builder.add_node("collect", _read_sources)
 builder.add_node("triage", _triage_and_store)
 builder.add_node("profile_screening", _screen_profiles)
-builder.add_edge(START, "collect")
+builder.add_edge(START, "prepare_search")
+builder.add_edge("prepare_search", "collect")
 builder.add_edge("collect", "triage")
 builder.add_edge("triage", "profile_screening")
 builder.add_edge("profile_screening", END)
@@ -289,6 +326,7 @@ def collect_jobs(
             "database_url": database_url,
             "source_readers": source_readers,
             "profile_screening": profile_screening,
+            "started_at": datetime.now(UTC),
         },
     )
     return CollectionResult(

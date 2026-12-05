@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Annotated
 from unicodedata import normalize
@@ -23,6 +24,24 @@ class JobSource(StrEnum):
     REVELO = "Revelo"
 
 
+class PublicationPeriod(StrEnum):
+    LAST_24_HOURS = "24h"
+    LAST_7_DAYS = "7d"
+    LAST_15_DAYS = "15d"
+
+    def cutoff(self, now: datetime) -> datetime:
+        days = {self.LAST_24_HOURS: 1, self.LAST_7_DAYS: 7, self.LAST_15_DAYS: 15}
+        return now - timedelta(days=days[self])
+
+    @property
+    def label(self) -> str:
+        return {
+            self.LAST_24_HOURS: "Últimas 24 horas",
+            self.LAST_7_DAYS: "Últimos 7 dias",
+            self.LAST_15_DAYS: "Últimos 15 dias",
+        }[self]
+
+
 type NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
@@ -37,6 +56,7 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled_sources: list[JobSource]
+    publication_period: PublicationPeriod = PublicationPeriod.LAST_7_DAYS
     authorized_destinations: list[str] = Field(default_factory=list)
     requirements: list[str]
     preferences: list[str]
@@ -57,7 +77,7 @@ def read_settings(database_url: str) -> Settings:
     with psycopg.connect(database_url, connect_timeout=5, row_factory=dict_row) as connection:
         row = connection.execute(
             """
-            SELECT enabled_sources, authorized_destinations, requirements, preferences,
+            SELECT enabled_sources, publication_period, authorized_destinations, requirements, preferences,
                    requirement_options, preference_options, application_answers
             FROM candidatura.settings
             WHERE singleton
@@ -71,6 +91,7 @@ def read_settings(database_url: str) -> Settings:
 
 def write_settings(database_url: str, settings: Settings) -> None:
     values = settings.model_dump(mode="json", exclude_unset=True)
+    values.setdefault("publication_period", None)
     values.setdefault("authorized_destinations", None)
     values.setdefault("requirement_options", None)
     values.setdefault("preference_options", None)
@@ -81,6 +102,7 @@ def write_settings(database_url: str, settings: Settings) -> None:
             """
             UPDATE candidatura.settings
             SET enabled_sources = %(enabled_sources)s,
+                publication_period = COALESCE(%(publication_period)s, publication_period),
                 authorized_destinations = COALESCE(%(authorized_destinations)s, authorized_destinations),
                 requirements = %(requirements)s,
                 preferences = %(preferences)s,

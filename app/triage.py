@@ -1,4 +1,5 @@
 import json
+import re
 from enum import StrEnum
 from typing import Literal
 from unicodedata import normalize
@@ -17,6 +18,40 @@ class WorkMode(StrEnum):
 REMOTE_MODE_MISSING_REASON = "Trabalho remoto é obrigatório e a modalidade da vaga não foi informada."
 REMOTE_CRITERION = "trabalho remoto"
 REMOTE_CRITERIA = {REMOTE_CRITERION, "vaga remota", "regime remoto", "remoto", "home office"}
+
+
+def explicit_work_mode(description: str) -> WorkMode | None:
+    labels = {
+        "100% remoto": WorkMode.REMOTE,
+        "100% remota": WorkMode.REMOTE,
+        "totalmente remoto": WorkMode.REMOTE,
+        "totalmente remota": WorkMode.REMOTE,
+        "remoto": WorkMode.REMOTE,
+        "remota": WorkMode.REMOTE,
+        "fully remote": WorkMode.REMOTE,
+        "100% remote": WorkMode.REMOTE,
+        "remote": WorkMode.REMOTE,
+        "híbrido": WorkMode.HYBRID,
+        "híbrida": WorkMode.HYBRID,
+        "hybrid": WorkMode.HYBRID,
+        "presencial": WorkMode.ON_SITE,
+        "on-site": WorkMode.ON_SITE,
+        "on site": WorkMode.ON_SITE,
+        "onsite": WorkMode.ON_SITE,
+    }
+    statements = re.split(r"[.!?;\n]+", normalize("NFC", description).casefold())
+    modes = set()
+    for statement in statements:
+        text = " ".join(statement.split()).strip(" -*•")
+        text = re.sub(
+            r"^(?:modalidade(?: de trabalho)?\s*:|regime(?: de trabalho)?\s*:|work (?:mode|location)\s*:|"
+            r"(?:o )?trabalho (?:é )?|(?:a )?(?:vaga|posição) (?:é )?|esta é uma (?:vaga|posição) |"
+            r"this is an? |(?:this |the )?(?:role|position) is )\s*", "", text,
+        )
+        text = re.sub(r" (?:role|position|job)$", "", text)
+        if text in labels:
+            modes.add(labels[text])
+    return next(iter(modes)) if len(modes) == 1 else None
 
 
 def criteria_keys(criteria: list[str]) -> dict[str, str]:

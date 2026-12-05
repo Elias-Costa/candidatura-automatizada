@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from string import Template
@@ -16,7 +17,7 @@ from app.candidate_profile import (
     save_profile,
 )
 from app.review_queue import job_query, read_recommended_jobs, read_review_jobs
-from app.settings import JobSource, Settings, read_settings, write_settings
+from app.settings import JobSource, PublicationPeriod, Settings, read_settings, write_settings
 from app.triage import criteria_keys
 from app.web_ui import action_notice, portal_links
 
@@ -56,7 +57,10 @@ def render_panel(request: Request, *, notice: str = "", status_code: int = 200) 
     database_url = request.app.state.database_url
     settings = read_settings(database_url)
     profile = read_profile(database_url)
-    profile_ready = bool(profile.resumes or request.app.state.profile_screening)
+    screening = request.app.state.profile_screening or profile.screening()
+    now = datetime.now(UTC)
+    period = settings.publication_period
+    window = (period.cutoff(now), now, screening.revision if screening else None)
     portfolio_url = escape(str(profile.portfolio_url)) if profile.portfolio_url else ""
     portfolio_link = (
         f'<p><a href="{portfolio_url}">Abrir portfólio</a></p>' if portfolio_url else ""
@@ -77,18 +81,26 @@ def render_panel(request: Request, *, notice: str = "", status_code: int = 200) 
             f'value="{label}"{checked}> <span>{label}{integration}</span></label>'
         )
 
+    period_options = []
+    for option in PublicationPeriod:
+        selected = " selected" if option == period else ""
+        period_options.append(f'<option value="{option.value}"{selected}>{option.label}</option>')
+
     review_items = [
         _job_card(job.source, job.external_id, job.title, job.company, job.triage_reason, portal_links(job.link))
-        for job in read_review_jobs(database_url)
+        for job in read_review_jobs(database_url, *window)
     ]
     recommended_items = [
         _job_card(job.source, job.external_id, job.title, job.company, job.reason, portal_links(job.link, job.application_link))
-        for job in read_recommended_jobs(database_url, list(criteria_keys(settings.preferences)))
+        for job in read_recommended_jobs(database_url, list(criteria_keys(settings.preferences)), *window)
     ]
     empty_recommendations = "<p>Nenhuma vaga recomendada.</p>"
     return HTMLResponse(
         menu_template.substitute(
             source_options="\n".join(source_options),
+            publication_period_options="\n".join(period_options),
+            publication_period_label=period.label,
+            saved_settings_notice="Configurações salvas." if request.query_params.get("configuracoes") == "salvas" else "",
             requirements=_criteria_options(settings.requirement_options, settings.requirements),
             preferences=_criteria_options(settings.preference_options, settings.preferences),
             profile_revision=profile.revision,
@@ -99,8 +111,8 @@ def render_panel(request: Request, *, notice: str = "", status_code: int = 200) 
             if resume_entries else "",
             profile_notice='<p class="notice" role="status">Perfil salvo.</p>'
             if request.query_params.get("perfil") == "salvo" else "",
-            profile_action="" if profile_ready else '<a href="#perfil">Preencha seu perfil para buscar vagas</a>',
-            search_disabled="" if profile_ready else ' disabled aria-describedby="search-help"',
+            profile_action="" if screening else '<a href="#perfil">Preencha seu perfil para buscar vagas</a>',
+            search_disabled="" if screening else ' disabled aria-describedby="search-help"',
             collection_notice=notice,
             review_queue=_job_list(review_items, '<p class="empty-state">Nenhuma vaga aguardando análise.</p>'),
             recommendations=_job_list(recommended_items, f'<div class="empty-state">{empty_recommendations}</div>'),

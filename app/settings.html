@@ -32,6 +32,7 @@
         <form action="/coletas" method="post" data-pending="Buscando vagas nas fontes habilitadas…" data-status="collection-status">
           <button type="submit" class="primary"$search_disabled>Buscar vagas</button>
         </form>
+        <p class="hint">Publicadas no período: $publication_period_label</p>
         <div id="search-help">$profile_action</div>
       </div>
     </div>
@@ -100,6 +101,12 @@
             <div class="sources">
               $source_options
             </div>
+            <div class="publication-period">
+              <label for="publication-period">Período de publicação</label>
+              <select id="publication-period" name="publication_period">
+                $publication_period_options
+              </select>
+            </div>
           </fieldset>
           <fieldset class="panel">
             <legend>Critérios de triagem</legend>
@@ -125,7 +132,7 @@
         </div>
         <div class="actions settings-actions">
           <button type="submit" class="primary">Salvar configurações</button>
-          <p id="save-status" class="live-status" role="status"></p>
+          <p id="save-status" class="live-status" role="status" tabindex="-1">$saved_settings_notice</p>
         </div>
       </form>
     </section>

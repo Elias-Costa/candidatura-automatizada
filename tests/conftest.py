@@ -13,7 +13,16 @@ from psycopg.conninfo import make_conninfo
 from reportlab.pdfgen import canvas
 
 from app import profile_screening
-from app.profile_screening import ProfileScreening
+from app.profile_screening import PreparedSearch, ProfileScreening, prepare_profile
+
+
+@pytest.fixture(autouse=True)
+def simulated_profile_preparation(monkeypatch):
+    def prepare(screening: ProfileScreening) -> PreparedSearch:
+        return PreparedSearch(focus=screening.selection_condition, evidence=list(screening.evidence))
+
+    monkeypatch.setattr(profile_screening, "prepare_profile", prepare)
+    return prepare_profile
 
 
 @pytest.fixture
@@ -47,9 +56,11 @@ def downgrade_profile_schema():
         connection.execute("DROP TABLE candidatura.candidate_profile")
         connection.execute("ALTER TABLE candidatura.profile_assessments DROP COLUMN profile_revision")
         connection.execute(
-            "ALTER TABLE candidatura.settings DROP COLUMN requirement_options, DROP COLUMN preference_options"
+            "ALTER TABLE candidatura.settings DROP COLUMN requirement_options, DROP COLUMN preference_options, "
+            "DROP COLUMN publication_period"
         )
-        connection.execute("DELETE FROM candidatura.schema_migrations WHERE version = 18")
+        connection.execute("ALTER TABLE candidatura.jobs DROP COLUMN published_at")
+        connection.execute("DELETE FROM candidatura.schema_migrations WHERE version >= 18")
 
     return downgrade
 

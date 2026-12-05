@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+from datetime import UTC, datetime
 from html import escape, unescape
 from io import BytesIO
 from pathlib import Path
@@ -33,6 +34,7 @@ API_JOB = SourceJob(
     company="Empresa Fictícia",
     description="Experiência com APIs em Python.",
     link="https://vagas.example/apis",
+    published_at=datetime.now(UTC),
 )
 MIGRATION_JOB = SourceJob(
     external_id="simulada/1",
@@ -40,6 +42,7 @@ MIGRATION_JOB = SourceJob(
     company="Outra Empresa Fictícia",
     description="Experiência com migração para PostgreSQL. Conhecimento de Redis é desejável.",
     link="https://vagas.example/migracao",
+    published_at=datetime.now(UTC),
 )
 JOBS = {
     JobSource.PROGRAMATHOR: API_JOB,

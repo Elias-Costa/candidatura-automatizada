@@ -40,7 +40,7 @@ Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Compress
 ```
 
 ```json
-{"status":"ok","schema_version":18}
+{"status":"ok","schema_version":19}
 ```
 
 A documentação interativa está em [Swagger UI](http://127.0.0.1:8000/docs) enquanto a API estiver ativa.
@@ -53,7 +53,9 @@ A regra padrão é **Recomendar quando os currículos demonstrarem experiência 
 
 Em **Configurações**, habilite **Remote OK** ou **We Work Remotely**. Marque os critérios que deseja aplicar. **Trabalho remoto** aparece nas duas listas. Você pode acrescentar e remover itens em **Condições obrigatórias** e **Preferências de classificação**. Clique em **Salvar configurações** para gravar as opções.
 
-Com o perfil salvo, clique em **Buscar vagas**. A triagem verifica as condições obrigatórias e prioriza as vagas que atendem a mais preferências. A avaliação usa a regra e os currículos salvos no momento da busca. Nas chamadas diretas à API, uma busca sem perfil salvo retorna HTTP 409.
+Escolha **Últimas 24 horas**, **Últimos 7 dias** ou **Últimos 15 dias** em **Período de publicação**. O padrão é **Últimos 7 dias**. A busca usa a data informada pelo portal e conta o período a partir da hora em que começa. Os anúncios fora do período ou sem data verificável ficam fora dos resultados. O histórico conserva as vagas já registradas.
+
+Com o perfil salvo, clique em **Buscar vagas**. Antes de consultar os feeds, a aplicação prepara o foco da busca com a regra de recomendação e trechos dos currículos. A próxima busca reutiliza essa preparação até que a regra ou os currículos mudem. **Vagas para analisar** apresenta vagas com aderência demonstrada e uma condição obrigatória pendente. As vagas com aderência indeterminada aparecem no histórico com a justificativa. Entre as vagas recomendadas, a ordem considera as preferências atendidas. Nas chamadas diretas à API, uma busca sem perfil salvo retorna HTTP 409.
 
 Conecte a conta em **Configurações → Conta Codex** para usar a avaliação e gerar currículos. Para reproduzir o cadastro, a busca e a retomada com dados fictícios, configure o banco de teste e execute `.\.venv\Scripts\python.exe -m pytest tests/test_candidate_profile.py`.
 
@@ -89,7 +91,7 @@ Com o banco de teste configurado, execute `.\.venv\Scripts\python.exe -m pytest 
 
 Inicie a API com `uvicorn app.main:app` conforme os comandos acima. Com o perfil salvo, habilite **Remote OK** ou **We Work Remotely**, salve e clique em **Buscar vagas**. Consulte as vagas no **Histórico de vagas** ou a resposta de `POST /api/coletas`. Para interromper as consultas a uma fonte, desmarque-a e salve. A próxima busca usa a configuração atual e o histórico mantém as vagas já registradas.
 
-A coleta usa os feeds públicos e guarda o link do anúncio na fonte. Em Remote OK, aproveita também o campo `apply_url` quando ele oferece uma URL válida distinta da página do anúncio. O identificador vem de `id` em Remote OK e de `guid` em We Work Remotely. O RSS fornece empresa e cargo juntos em `title` e informa o vencimento em `expires_at`. As vagas vencidas ficam fora da triagem e das recomendações e permanecem no histórico se já tiverem sido coletadas. A descrição é gravada como texto para a triagem e a data armazenada é a da primeira coleta. A modalidade fica sem classificação quando o feed não fornece um campo de modalidade. Se a consulta falhar ou o feed estiver inválido, a busca retorna HTTP 502 com o nome da fonte.
+A coleta usa os feeds públicos e guarda o link do anúncio na fonte. Em Remote OK, aproveita também o campo `apply_url` quando ele oferece uma URL válida distinta da página do anúncio. O identificador vem de `id` em Remote OK e de `guid` em We Work Remotely. A data de publicação vem de `date` no Remote OK e de `pubDate` no RSS, e fica registrada separadamente da primeira coleta. O RSS fornece empresa e cargo juntos em `title` e informa o vencimento em `expires_at`. As vagas vencidas ficam fora da triagem e das recomendações e permanecem no histórico se já tiverem sido coletadas. A descrição é gravada como texto e pode indicar a modalidade por uma declaração explícita, como “Trabalho 100% remoto”. Se a consulta falhar ou o feed estiver inválido, a busca retorna HTTP 502 com o nome da fonte.
 
 Em 4 de dezembro de 2026, a consulta GET retornou 100 anúncios em cada feed. A comparação conferiu identificador, cargo, empresa e link de todos os itens, além do texto de uma descrição por fonte. A reprodução dessas respostas pelo endpoint de coleta gravou 200 vagas em um banco temporário e registrou zero tentativas de envio. As instruções dos dois feeds pedem atribuição à origem e preservação dos links. [Remote OK](https://remoteok.com/faq) · [We Work Remotely](https://weworkremotely.com/remote-job-rss-feed)
 
@@ -132,7 +134,7 @@ Ao terminar, encerre o Uvicorn com `Ctrl+C`. Se tiver iniciado a instância isol
 
 `/api/codex` consulta a instalação e o login. **Conectar conta do ChatGPT** inicia o fluxo gerenciado do Codex App Server. A aplicação mantém o processo local aberto enquanto o usuário autentica e acompanha o resultado. [Login do App Server pelo navegador](https://learn.chatgpt.com/docs/app-server#3-log-in-with-chatgpt-browser-flow)
 
-`app.codex_cli.run_codex` localiza o executável oficial no `PATH` e verifica o login pelo ChatGPT. Antes de cada tarefa de aderência, geração ou conferência, consulta `account/rateLimits/read` pelo Codex App Server. A tarefa só segue para `codex exec` quando `ordinaryUsageAllowed` confirma franquia disponível e o serviço confirma ausência de créditos utilizáveis. Saldo disponível, resposta ausente ou dados inconclusivos deixam a tarefa pendente. [Protocolo do Codex CLI 0.173.0-alpha.4.1](https://github.com/openai/codex/blob/rust-v0.173.0-alpha.4.1/codex-rs/app-server-protocol/schema/json/v2/GetAccountRateLimitsResponse.json)
+`app.codex_cli.run_codex` localiza o executável oficial no `PATH` e verifica o login pelo ChatGPT. Antes de cada tarefa de preparação do perfil, triagem, geração ou conferência, consulta `account/rateLimits/read` pelo Codex App Server. A tarefa só segue para `codex exec` quando `ordinaryUsageAllowed` confirma franquia disponível e o serviço confirma ausência de créditos utilizáveis. Saldo disponível, resposta ausente ou dados inconclusivos deixam a tarefa pendente. [Protocolo do Codex CLI 0.173.0-alpha.4.1](https://github.com/openai/codex/blob/rust-v0.173.0-alpha.4.1/codex-rs/app-server-protocol/schema/json/v2/GetAccountRateLimitsResponse.json)
 
 O chamador fornece o modelo Pydantic que define o esquema do resultado. O adaptador envia a tarefa pela entrada padrão e valida o arquivo com a resposta final. Se o processo falhar ou a resposta for inválida, o adaptador interrompe a chamada.
 

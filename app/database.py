@@ -306,6 +306,18 @@ def initialize_database(database_url: str) -> None:
                 INSERT INTO candidatura.schema_migrations (version) VALUES (18);
                 """
             )
+        if connection.execute(
+            "SELECT 1 FROM candidatura.schema_migrations WHERE version = 19"
+        ).fetchone() is None:
+            connection.execute(
+                """
+                ALTER TABLE candidatura.settings ADD COLUMN publication_period text NOT NULL DEFAULT '7d'
+                    CHECK (publication_period IN ('24h', '7d', '15d'));
+                ALTER TABLE candidatura.jobs ADD COLUMN published_at timestamptz;
+                ALTER TABLE candidatura.candidate_profile ADD COLUMN prepared_search jsonb;
+                INSERT INTO candidatura.schema_migrations (version) VALUES (19);
+                """
+            )
 
 
 def read_schema_version(database_url: str) -> int | None:

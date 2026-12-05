@@ -17,6 +17,7 @@ def test_settings_menu_preserves_edits_after_restart(
     }
     edited_settings = {
         "enabled_sources": ["Programathor"],
+        "publication_period": "15d",
         "authorized_destinations": ["https://www.linkedin.com"],
         "requirements": ["Trabalho remoto"],
         "preferences": ["Horário flexível"],
@@ -32,6 +33,7 @@ def test_settings_menu_preserves_edits_after_restart(
         initial_menu = client.get("/")
         assert initial_menu.status_code == 200
         assert initial_menu.text.count('name="enabled_sources"') == 12
+        assert '<option value="7d" selected>Últimos 7 dias</option>' in initial_menu.text
         assert " checked>" not in initial_menu.text
         assert initial_menu.text.count('value="Trabalho remoto"') == 2
         assert "Filtro de dados no anúncio" not in initial_menu.text
@@ -47,6 +49,7 @@ def test_settings_menu_preserves_edits_after_restart(
 
         invalid_settings = {**edited_settings, "enabled_sources": ["Fonte desconhecida"]}
         assert client.put("/api/configuracoes", json=invalid_settings).status_code == 422
+        assert client.put("/api/configuracoes", json={**edited_settings, "publication_period": "90d"}).status_code == 422
 
         for invalid_answer in [
             {"question": "QUAL É SUA PRETENSÃO SALARIAL?", "answer": "Outra resposta"},
@@ -60,6 +63,7 @@ def test_settings_menu_preserves_edits_after_restart(
     with TestClient(create_app()) as client:
         restarted_menu = client.get("/")
         assert restarted_menu.status_code == 200
+        assert '<option value="15d" selected>Últimos 15 dias</option>' in restarted_menu.text
         assert restarted_menu.text.count(" checked>") == 3
         assert 'value="Programathor" checked' in restarted_menu.text
         assert 'value="LinkedIn Jobs">' in restarted_menu.text
@@ -69,7 +73,7 @@ def test_settings_menu_preserves_edits_after_restart(
         assert 'value="Horário flexível" checked' in restarted_menu.text
         panel_settings = {
             key: value for key, value in edited_settings.items()
-            if key not in {"application_answers", "authorized_destinations"}
+            if key not in {"application_answers", "authorized_destinations", "publication_period"}
         }
         assert client.put("/api/configuracoes", json=panel_settings).status_code == 204
         assert read_settings(empty_database).model_dump(mode="json") == edited_settings

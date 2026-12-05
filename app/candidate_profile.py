@@ -137,12 +137,14 @@ def save_profile(database_url: str, update: ProfileUpdate) -> None:
         connection.execute(
             """
             UPDATE candidatura.candidate_profile
-            SET revision = revision + 1, selection_condition = %s, portfolio_url = %s, resumes = %s
+            SET revision = revision + 1, selection_condition = %s, portfolio_url = %s, resumes = %s,
+                prepared_search = CASE WHEN %s THEN NULL ELSE prepared_search END
             WHERE singleton
             """,
             (
                 update.selection_condition,
                 str(update.portfolio_url) if update.portfolio_url else None,
                 Jsonb([resume.model_dump(mode="json") for resume in resumes]),
+                resumes != profile.resumes or update.selection_condition != profile.selection_condition,
             ),
         )

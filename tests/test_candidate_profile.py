@@ -1,5 +1,6 @@
 import json
 from base64 import b64encode
+from datetime import UTC, datetime
 from unittest.mock import Mock
 
 import psycopg
@@ -7,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app import profile_screening
 from app.candidate_profile import read_profile
+from app.codex_cli import CodexUsagePausedError
 from app.collection import SourceJob
 from app.database import initialize_database
 from app.main import create_app
@@ -20,7 +22,7 @@ MIGRATION_EVIDENCE = "Participei de uma migração na Empresa Exemplo."
 
 
 def test_collection_requires_saved_pdfs_and_uses_edited_profile_after_restart(
-    empty_database, monkeypatch, pdf_resume, simulated_portal,
+    empty_database, monkeypatch, pdf_resume, simulated_portal, simulated_profile_preparation,
 ):
     monkeypatch.setenv("DATABASE_URL", empty_database)
     monkeypatch.setenv("CANDIDATURA_DAILY_COLLECTION_TIME", "horário antigo inválido")
@@ -31,19 +33,33 @@ def test_collection_requires_saved_pdfs_and_uses_edited_profile_after_restart(
         company="Empresa Fictícia",
         description="Experiência com Python. Na candidatura, informe o RG.",
         link=link,
+        published_at=datetime.now(UTC),
     )
-    reader = Mock(return_value=[job])
+    steps = []
+
+    def read_source():
+        steps.append("coletar")
+        return [job]
+
+    reader = Mock(side_effect=read_source)
     readers = {JobSource.PROGRAMATHOR: reader}
     assessments = []
+    prepared = []
 
     def fake_cli(prompt, model):
         data = json.loads(prompt.split("\n\n", 1)[1])
+        if model is profile_screening.PreparedSearch:
+            steps.append("preparar")
+            prepared.append(data)
+            return model(focus="Desenvolvimento de APIs", evidence=data["trechos_do_perfil"])
+        assert data["foco_da_busca"] == "Desenvolvimento de APIs"
         assessments.append(data)
         if data["condicao_de_selecao"] == DEFAULT_RULE:
             return model(decision="awaiting_review", reason="Confirme a experiência exigida.", evidence=[])
         return model(decision="selected", reason="O currículo comprova experiência com APIs.", evidence=[API_EVIDENCE])
 
     monkeypatch.setattr(profile_screening, "run_codex", fake_cli)
+    monkeypatch.setattr(profile_screening, "prepare_profile", simulated_profile_preparation)
     settings = {"enabled_sources": ["Programathor"], "requirements": [], "preferences": []}
     with TestClient(create_app(source_readers=readers)) as client:
         assert client.put("/api/configuracoes", json=settings).status_code == 204
@@ -56,7 +72,7 @@ def test_collection_requires_saved_pdfs_and_uses_edited_profile_after_restart(
         assert client.post("/api/coletas").status_code == 409
         assert client.post("/coletas", headers={"Accept": "text/html"}).status_code == 409
         reader.assert_not_called()
-        assert assessments == portal_requests == []
+        assert assessments == prepared == steps == portal_requests == []
 
         response = client.put("/api/perfil", json={
             "revision": 0,
@@ -71,7 +87,10 @@ def test_collection_requires_saved_pdfs_and_uses_edited_profile_after_restart(
         fetched = client.post("/api/coletas")
         assert fetched.status_code == 200, fetched.text
         assert fetched.json()["recommended_jobs"] == []
-        assert "Confirme a experiência exigida." in client.get("/").text
+        assert "Confirme a experiência exigida." not in client.get("/").text
+        detail = client.get("/historico/vaga", params={"source": JobSource.PROGRAMATHOR, "external_id": job.external_id})
+        assert "Confirme a experiência exigida." in detail.text
+        assert steps == ["preparar", "coletar"]
         assert assessments[0]["trechos_do_perfil"] == [API_EVIDENCE, MIGRATION_EVIDENCE]
         assert "portfolio.example" not in json.dumps(assessments)
 
@@ -82,6 +101,7 @@ def test_collection_requires_saved_pdfs_and_uses_edited_profile_after_restart(
         assert 'href="https://portfolio.example/projetos">Abrir portfólio' in panel
         assert client.post("/api/coletas").status_code == 200
         assert len(assessments) == 1
+        assert len(prepared) == 1
         profile = read_profile(empty_database)
         response = client.put("/api/perfil", json={
             "revision": profile.revision,
@@ -97,8 +117,34 @@ def test_collection_requires_saved_pdfs_and_uses_edited_profile_after_restart(
         assert [item["external_id"] for item in fetched["recommended_jobs"]] == [job.external_id]
         assert assessments[-1]["trechos_do_perfil"] == [API_EVIDENCE]
         assert assessments[-1]["condicao_de_selecao"] == CUSTOM_RULE
+        assert [entry["condicao_de_selecao"] for entry in prepared] == [DEFAULT_RULE, CUSTOM_RULE]
+        assert steps == ["preparar", "coletar", "coletar", "preparar", "coletar"]
         assert "Dados bloqueados solicitados" not in client.get("/").text
     assert portal_requests == []
+
+
+def test_collection_pauses_before_reading_feeds_if_profile_preparation_is_unavailable(
+    empty_database, monkeypatch, pdf_resume, simulated_profile_preparation,
+):
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    reader = Mock(return_value=[])
+    fake_cli = Mock(side_effect=[
+        CodexUsagePausedError("Franquia simulada indisponível."),
+        profile_screening.PreparedSearch(focus="Desenvolvimento de APIs", evidence=[API_EVIDENCE]),
+    ])
+    monkeypatch.setattr(profile_screening, "prepare_profile", simulated_profile_preparation)
+    monkeypatch.setattr(profile_screening, "run_codex", fake_cli)
+    with TestClient(create_app(source_readers={JobSource.PROGRAMATHOR: reader})) as client:
+        assert client.put("/api/configuracoes", json={
+            "enabled_sources": ["Programathor"], "requirements": [], "preferences": [],
+        }).status_code == 204
+        assert client.put("/api/perfil", json={
+            "revision": 0, "selection_condition": DEFAULT_RULE, "new_resumes": [pdf_resume("cv.pdf", API_EVIDENCE)],
+        }).status_code == 204
+        assert client.post("/api/coletas").status_code == 503
+        reader.assert_not_called()
+        assert client.post("/api/coletas").status_code == 200
+        reader.assert_called_once_with()
 
 
 def test_profile_rejects_invalid_pdfs_and_conflicting_edits_without_losing_saved_profile(
@@ -141,6 +187,7 @@ def test_upgrading_keeps_criteria_and_historical_reason_but_retriages_old_job(
     job = SourceJob(
         external_id="anuncio-antigo", title="Vaga já coletada", company="Empresa Fictícia",
         description="Informe o RG.", link="https://vaga.example/anuncio",
+        published_at=datetime.now(UTC),
     )
     former_reason = "Dados bloqueados solicitados no anúncio: RG"
     with psycopg.connect(empty_database) as connection:

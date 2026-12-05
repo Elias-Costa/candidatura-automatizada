@@ -69,7 +69,10 @@ settingsForm.addEventListener("submit", async (event) => {
   if (saveSettingsButton.getAttribute("aria-disabled") === "true") return;
 
   const fields = new FormData(settingsForm);
-  const settings = { enabled_sources: fields.getAll("enabled_sources") };
+  const settings = {
+    enabled_sources: fields.getAll("enabled_sources"),
+    publication_period: fields.get("publication_period"),
+  };
   for (const group of criteriaGroups) {
     const options = [...group.querySelectorAll('input[type="checkbox"]')];
     settings[group.dataset.options] = options.map((item) => item.value);
@@ -86,9 +89,11 @@ settingsForm.addEventListener("submit", async (event) => {
       body: JSON.stringify(settings),
     });
     if (!response.ok) throw new Error();
-    settingsStatus.textContent = editedDuringSave
-      ? "Configurações salvas. Há alterações ainda não salvas."
-      : "Configurações salvas. A próxima busca usará essas opções.";
+    if (!editedDuringSave) {
+      window.location.assign("/?configuracoes=salvas#save-status");
+      return;
+    }
+    settingsStatus.textContent = "Configurações salvas. Há alterações ainda não salvas.";
   } catch {
     settingsStatus.textContent = "Falha ao salvar as configurações. Tente novamente.";
   } finally {

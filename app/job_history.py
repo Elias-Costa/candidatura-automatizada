@@ -38,6 +38,7 @@ class JobHistory(JobHistoryEntry):
     application_link: str | None
     description: str
     collected_at: datetime
+    published_at: datetime | None
     expired: bool
     triage_status: str
     triage_reason: str | None
@@ -75,6 +76,8 @@ class JobHistory(JobHistoryEntry):
             return "Aguardando análise"
         if self.triage_status == "discarded" or (self.profile_is_current and self.profile_decision == "discarded"):
             return "Descartada na triagem"
+        if self.profile_is_current and self.profile_decision == "awaiting_review":
+            return "Aderência indeterminada"
         return "Recomendada" if self.can_generate_resume else "Coletada"
 
     @property
@@ -96,14 +99,14 @@ def read_job_history(database_url: str, source: JobSource, external_id: str) -> 
         row = connection.execute(
             """
             SELECT jobs.source, jobs.external_id, jobs.title, jobs.company, jobs.link,
-                   jobs.application_link, jobs.description, jobs.collected_at, jobs.triage_status, jobs.triage_reason,
+                   jobs.application_link, jobs.description, jobs.collected_at, jobs.published_at,
+                   jobs.triage_status, jobs.triage_reason,
                    (jobs.expires_at IS NOT NULL AND jobs.expires_at <= statement_timestamp()) AS expired,
                    assessment.decision AS profile_decision, assessment.reason AS profile_reason,
                    COALESCE(assessment.listing_revision = jobs.listing_revision, false) AS profile_is_current,
                    COALESCE(jobs.application_review_reason,
-                       CASE WHEN jobs.triage_status = 'awaiting_review' THEN jobs.triage_reason
-                            WHEN jobs.triage_status = 'ready_for_screening' AND assessment.decision = 'awaiting_review'
-                              AND assessment.listing_revision = jobs.listing_revision THEN assessment.reason END
+                       CASE WHEN jobs.triage_status = 'awaiting_review' AND assessment.decision = 'selected'
+                              AND assessment.listing_revision = jobs.listing_revision THEN jobs.triage_reason END
                    ) AS review_reason,
                    jobs.application_closed_reason, jobs.application_attempt_id,
                    jobs.application_started_at, jobs.application_confirmed_at, jobs.application_receipt,
@@ -207,6 +210,7 @@ def _render_job_detail(
         f'{portal_links(job.link, job.application_link)}{resume_shortcut}</div>'
     )
     origin = _description_list(
+        ("Publicação", _timestamp(job.published_at)),
         ("Coleta", _timestamp(job.collected_at)),
         ("Link do anúncio", job.link if not is_openable_job_link(job.link) else None),
     )
@@ -214,6 +218,8 @@ def _render_job_detail(
         ("Triagem", job.triage_reason if job.triage_reason != job.review_reason else None),
         ("Motivo da seleção", job.profile_reason if job.profile_is_current and job.profile_decision == "selected" else None),
         ("Motivo do descarte", job.profile_reason if job.profile_is_current and job.profile_decision == "discarded" else None),
+        ("Motivo da aderência indeterminada", job.profile_reason
+         if job.profile_is_current and job.profile_decision == "awaiting_review" else None),
         ("Avaliação anterior do perfil", job.profile_reason if not job.profile_is_current else None),
     )
     outcome = _description_list(

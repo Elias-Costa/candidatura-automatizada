@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from email.utils import format_datetime
 from io import BytesIO
 from urllib.error import HTTPError
 from urllib.request import Request
@@ -14,6 +15,7 @@ from app.profile_screening import ProfileScreening
 from app.settings import JobSource
 
 
+PUBLISHED = datetime.now(UTC).replace(microsecond=0)
 REMOTE_OK_JOB = {
     "id": "12345",
     "position": "Desenvolvedora Python",
@@ -21,7 +23,7 @@ REMOTE_OK_JOB = {
     "description": "<h2>Atividades</h2><p>Serviços &amp; APIs.</p>",
     "url": "https://remoteOK.com/remote-jobs/vaga-ficticia-12345",
     "apply_url": "https://formulario.example/vaga-ficticia",
-    "date": "2020-01-01T00:00:00+00:00",
+    "date": PUBLISHED.isoformat(),
 }
 WWR_LINK = "https://weworkremotely.com/remote-jobs/empresa-ficticia-vaga-aberta"
 WWR_FEED = f"""<rss version="2.0"><channel>
@@ -31,6 +33,7 @@ WWR_FEED = f"""<rss version="2.0"><channel>
             <script>Texto oculto.</script><p>Informe
             <strong>o RG</strong>.</p>]]></description>
         <guid>{WWR_LINK}</guid><link>{WWR_LINK}</link>
+        <pubDate>{format_datetime(PUBLISHED)}</pubDate>
         <expires_at>Fri, 01 Jan 2100 00:00:00 +0000</expires_at>
     </item>
     <item>
@@ -97,6 +100,7 @@ def test_public_sources_follow_menu_and_store_listings_once(empty_database, monk
     for job, expected in zip((remote_ok, wwr), expected_jobs, strict=True):
         assert tuple(job[key] for key in ("source", "external_id", "title", "company", "description", "link")) == expected
         assert started_at <= datetime.fromisoformat(job["collected_at"]) <= finished_at
+        assert datetime.fromisoformat(job["published_at"]) == PUBLISHED
 
     with TestClient(public_app()) as client:
         response = client.post("/api/coletas")

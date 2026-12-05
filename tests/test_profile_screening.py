@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 
 import psycopg
 import pytest
@@ -25,7 +26,7 @@ SETTINGS = {
 }
 
 
-def _listing(external_id: str, description: str, work_mode: WorkMode = WorkMode.REMOTE) -> SourceJob:
+def _listing(external_id: str, description: str, work_mode: WorkMode | None = WorkMode.REMOTE) -> SourceJob:
     return SourceJob(
         external_id=external_id,
         title="Pessoa desenvolvedora backend",
@@ -33,6 +34,7 @@ def _listing(external_id: str, description: str, work_mode: WorkMode = WorkMode.
         description=description,
         link=f"https://vagas.example/vagas/{external_id}",
         work_mode=work_mode,
+        published_at=datetime.now(UTC),
     )
 
 
@@ -74,7 +76,7 @@ def test_classifies_free_text_conditions_and_ranks_by_preference_count(empty_dat
         assert response.status_code == 200, response.text
         for field in ("eligible_jobs", "recommended_jobs"):
             assert [job["external_id"] for job in response.json()[field]] == ["hibrida", "remota"]
-        assert screened == [hybrid.description, remote.description]
+        assert screened == [hybrid.description, remote.description, unclear.description]
         assert "Contrato CLT — Contrato somente PJ" in client.get(
             "/historico/vaga", params={"source": JobSource.PROGRAMATHOR, "external_id": incompatible.external_id}
         ).text
@@ -120,6 +122,47 @@ def test_recollection_uses_the_updated_listing_for_profile_assessment(empty_data
         assert updated.link in detail.text and "Descartada na triagem" in detail.text
         assert len(screened) == 2
         assert screened[1] == updated.model_dump(include={"title", "company", "description", "work_mode"}, mode="json")
+
+
+def test_remote_review_queue_only_includes_jobs_with_confirmed_profile_fit(empty_database, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", empty_database)
+    remote = _listing("backend", "Trabalho 100% remoto. Desenvolvimento de APIs em Python.", None).model_copy(
+        update={"title": "Backend Engineer"},
+    )
+    compatible = _listing("flexivel", "Modelo flexível. Desenvolvimento de APIs em Python.", None)
+    unrelated = _listing("odontologia", "Atendimento odontológico com foco em endodontia.", None)
+    vague = _listing("analista", "Atividades e área a confirmar.", None)
+    hybrid = _listing("hibrida", "Modalidade: híbrida. Desenvolvimento de APIs em Python.", None)
+    jobs = [remote, compatible, unrelated, vague, hybrid]
+    replies = {
+        remote.description: ("selected", "Experiência com APIs.", [PROFILE_EXCERPT]),
+        compatible.description: ("selected", "Experiência com APIs.", [PROFILE_EXCERPT]),
+        unrelated.description: ("discarded", "A vaga é de odontologia.", [PROFILE_EXCERPT]),
+        vague.description: ("awaiting_review", "As atividades da vaga não foram descritas.", []),
+    }
+
+    def evaluate_profile(prompt, model):
+        description = json.loads(prompt.split("\n\n", 1)[1])["vaga"]["description"]
+        decision, reason, evidence = replies[description]
+        return model(decision=decision, reason=reason, evidence=evidence)
+
+    monkeypatch.setattr(profile_screening, "run_codex", evaluate_profile)
+    with TestClient(create_app(source_readers={JobSource.PROGRAMATHOR: lambda: jobs}, profile_screening=SCREENING)) as client:
+        assert client.put("/api/configuracoes", json=SETTINGS).status_code == 204
+        response = client.post("/api/coletas")
+        assert response.status_code == 200, response.text
+        assert [job["external_id"] for job in response.json()["recommended_jobs"]] == [remote.external_id]
+        panel = client.get("/").text
+        assert compatible.link in panel and triage.REMOTE_MODE_MISSING_REASON in panel
+        assert all(job.link not in panel for job in (unrelated, vague, hybrid))
+        for job, reason in (
+            (unrelated, replies[unrelated.description][1]),
+            (vague, "Aderência indeterminada"),
+            (hybrid, "Trabalho remoto é obrigatório e a vaga tem regime híbrido."),
+        ):
+            assert reason in client.get(
+                "/historico/vaga", params={"source": JobSource.PROGRAMATHOR, "external_id": job.external_id},
+            ).text
 
 
 def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
@@ -182,8 +225,9 @@ def test_assesses_only_eligible_jobs_and_preserves_the_review_after_restart(
         assert recommendation["external_id"] == "python"
         assert calls == [python_job.description, java_job.description, generic_job.description]
         panel = client.get("/").text
-        assert panel.count(generic_job.link) == 1
-        assert decisions[generic_job.description][1] in panel
+        assert generic_job.link not in panel
+        detail = client.get("/historico/vaga", params={"source": JobSource.PROGRAMATHOR, "external_id": generic_job.external_id})
+        assert "Aderência indeterminada" in detail.text and decisions[generic_job.description][1] in detail.text
         assert python_job.link in panel
         assert all(job.link not in panel for job in (java_job, hybrid_job))
 
